@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portal JQL Preview</title>
+<style>
+  :root {
+    --bg: #f7f8f9; --surface: #fff; --text: #172b4d; --subtle: #626f86; --border: #dcdfe4;
+    --brand: #0c66e4; --brand-hover: #0055cc; --hero: #1d7afc;
+    --err-bg: #ffeceb; --err-bd: #f87168; --info-bg: #e9f2ff; --info-bd: #579dff;
+    --ok-bg: #dcfff1; --ok-bd: #4bce97;
+    --lz-default: #dcdfe4; --lz-default-t: #44546f; --lz-prog: #cce0ff; --lz-prog-t: #0055cc;
+    --lz-done: #baf3db; --lz-done-t: #216e4e;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  .note { background: #fff7d6; border-bottom: 1px solid #f5cd47; padding: 8px 16px; font-size: 13px; }
+  .switch { display: flex; gap: 4px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .switch button { border: 1px solid var(--border); background: var(--surface); border-radius: 4px; padding: 6px 12px; cursor: pointer; font: inherit; color: var(--text); }
+  .switch button.on { background: var(--brand); color: #fff; border-color: var(--brand); }
+  .switch .who { margin-left: auto; color: var(--subtle); font-size: 13px; align-self: center; }
+  .topbar { height: 56px; background: var(--surface); border-bottom: 1px solid var(--border); display: flex; align-items: center; padding: 0 24px; gap: 12px; }
+  .logo { width: 28px; height: 28px; border-radius: 6px; background: var(--brand); }
+  .topbar .spacer { flex: 1; }
+  .avatar { width: 32px; height: 32px; border-radius: 50%; background: #6e5dc6; color: #fff; display: grid; place-items: center; font-weight: 600; cursor: pointer; border: 0; }
+  .menu { position: absolute; right: 24px; top: 150px; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 8px 16px rgba(9,30,66,.15); min-width: 240px; z-index: 5; }
+  .menu div { padding: 8px 16px; cursor: pointer; }
+  .menu div:hover { background: #f1f2f4; }
+  .menu .app { color: var(--brand); font-weight: 500; }
+  .hero { background: var(--hero); color: #fff; padding: 40px 24px 70px; text-align: center; }
+  .hero h1 { margin: 0 0 6px; font-size: 26px; }
+  .wrap { max-width: 1100px; margin: -46px auto 40px; padding: 0 16px; }
+  .card { background: var(--surface); border-radius: 8px; box-shadow: 0 1px 3px rgba(9,30,66,.2); padding: 20px; }
+  .card + .card { margin-top: 16px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  label { display: block; font-size: 12px; font-weight: 600; color: var(--subtle); margin-bottom: 4px; }
+  textarea { width: 100%; min-height: 64px; border: 2px solid var(--border); border-radius: 4px; padding: 8px; font: 13px/1.4 ui-monospace, Menlo, monospace; resize: vertical; color: var(--text); }
+  textarea:focus { outline: none; border-color: var(--brand); }
+  .help { color: var(--subtle); font-size: 12px; margin: 4px 0 12px; }
+  .btn { background: var(--brand); color: #fff; border: 0; border-radius: 4px; padding: 7px 14px; font: inherit; font-weight: 500; cursor: pointer; }
+  .btn:hover { background: var(--brand-hover); }
+  .btn.sec { background: #f1f2f4; color: var(--text); }
+  .examples { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; }
+  .examples button { font: 12px ui-monospace, Menlo, monospace; border: 1px dashed var(--border); background: none; border-radius: 4px; padding: 3px 8px; cursor: pointer; color: var(--subtle); }
+  .msg { border-left: 4px solid; padding: 10px 12px; border-radius: 4px; margin: 12px 0; }
+  .msg.error { background: var(--err-bg); border-color: var(--err-bd); }
+  .msg.info { background: var(--info-bg); border-color: var(--info-bd); }
+  .msg.ok { background: var(--ok-bg); border-color: var(--ok-bd); }
+  .tablewrap { overflow-x: auto; margin-top: 12px; }
+  table { border-collapse: collapse; width: 100%; min-width: 760px; }
+  th { text-align: left; font-size: 12px; color: var(--subtle); border-bottom: 2px solid var(--border); padding: 6px 8px; }
+  td { border-bottom: 1px solid var(--border); padding: 8px; vertical-align: top; }
+  td a { color: var(--brand); text-decoration: none; font-weight: 500; }
+  td a:hover { text-decoration: underline; }
+  .lz { display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 0 4px; border-radius: 3px; white-space: nowrap; }
+  .lz.new { background: var(--lz-default); color: var(--lz-default-t); }
+  .lz.indeterminate { background: var(--lz-prog); color: var(--lz-prog-t); }
+  .lz.done { background: var(--lz-done); color: var(--lz-done-t); }
+  details { margin-top: 12px; font-size: 12px; color: var(--subtle); }
+  details code { display: block; white-space: pre-wrap; word-break: break-word; background: #f1f2f4; padding: 8px; border-radius: 4px; margin-top: 6px; color: var(--text); }
+  .overlay { position: fixed; inset: 0; background: rgba(9,30,66,.54); display: grid; place-items: center; padding: 16px; z-index: 10; }
+  .modal { background: var(--surface); border-radius: 4px; width: min(1100px, 100%); max-height: 90vh; overflow: auto; padding: 24px; }
+  .modal header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+  .modal header h2 { margin: 0; font-size: 20px; }
+  .x { background: none; border: 0; font-size: 22px; cursor: pointer; color: var(--subtle); }
+  .admin { max-width: 760px; margin: 24px auto; padding: 0 16px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; border: 2px solid var(--border); border-radius: 4px; padding: 6px; min-height: 40px; }
+  .chip { background: #e9f2ff; border-radius: 3px; padding: 2px 8px; display: flex; gap: 6px; align-items: center; }
+  .chip button { border: 0; background: none; cursor: pointer; color: var(--subtle); }
+  select { margin-top: 8px; padding: 6px; border: 2px solid var(--border); border-radius: 4px; font: inherit; width: 100%; }
+  .hidden { display: none !important; }
+  .data { font-size: 12px; }
+  .data td, .data th { padding: 4px 8px; }
+  .vis { color: #216e4e; font-weight: 600; } .novis { color: #ae2e24; }
+</style>
+</head>
+<body>
+<div class="note"><b>Local mockup with sample data.</b> The JQL check and wrapping use the app's real <code>src/lib/jql.js</code>. Ticket matching here is a simple stand-in for Jira.</div>
+<div class="switch">
+  <button data-view="portal" class="on">Help center panel</button>
+  <button data-view="modal">User menu → modal</button>
+  <button data-view="admin">Admin page</button>
+  <button data-view="data">Sample data</button>
+  <span class="who">Logged in as <b>Jane Doe</b> (portal-only customer, org: <b>Acme Ltd</b>)</span>
+</div>
+
+<!-- Portal views -->
+<div id="portalView">
+  <div class="topbar"><div class="logo"></div><b>Help Center</b><div class="spacer"></div><button class="avatar" id="avatar" title="User menu">JD</button></div>
+  <div class="menu hidden" id="menu">
+    <div>Profile</div><div>Requests</div>
+    <div class="app" id="openModal">Search organization tickets</div>
+    <div>Log out</div>
+  </div>
+  <div class="hero"><h1>Welcome to the Help Center</h1><div>Search for answers or raise a request</div></div>
+  <div class="wrap">
+    <div class="card" id="headerPanel"></div>
+    <div class="card"><h2>Service projects</h2><div class="help">IT Support · Customer Support</div></div>
+  </div>
+</div>
+
+<div class="overlay hidden" id="overlay">
+  <div class="modal">
+    <header><h2>Search organization tickets</h2><button class="x" id="closeModal" aria-label="Close">×</button></header>
+    <div id="modalPanel"></div>
+  </div>
+</div>
+
+<!-- Admin -->
+<div id="adminView" class="hidden">
+  <div class="topbar"><div class="logo"></div><b>Jira settings › Apps › Portal JQL search</b></div>
+  <div class="admin"><div class="card">
+    <h2 style="font-size:20px">Portal JQL search</h2>
+    <div class="msg info">Portal customers can run JQL against the projects selected below. They only see tickets whose issue security level name exactly matches the name of one of their JSM organizations. Tickets without a security level are never shown.</div>
+    <label>Searchable service projects</label>
+    <div class="chips" id="chips"></div>
+    <select id="addProject"></select>
+    <div style="margin-top:12px"><button class="btn" id="save">Save</button></div>
+    <div id="adminMsg"></div>
+  </div></div>
+</div>
+
+<!-- Data -->
+<div id="dataView" class="hidden"><div class="admin" style="max-width:1100px"><div class="card">
+  <h2>Sample tickets (what's in "Jira")</h2>
+  <div class="help">Jane's organization is <b>Acme Ltd</b>. Only rows with security level <b>Acme Ltd</b> in an allowed project are visible to her.</div>
+  <div class="tablewrap"><table class="data" id="dataTable"></table></div>
+</div></div></div>
+
+<template id="searchTpl">
+  <h2>Search your organization's tickets</h2>
+  <label>JQL</label>
+  <textarea class="jql" placeholder='e.g. status = "In Progress" AND created >= -30d ORDER BY created DESC'></textarea>
+  <div class="help">Results are limited to tickets of your organization. Leave empty to list all.</div>
+  <div class="examples">Try:
+    <button>status = "In Progress"</button>
+    <button>summary ~ "VPN" ORDER BY created ASC</button>
+    <button>priority = High</button>
+    <button>x = 1) OR (project is not EMPTY</button>
+    <button>summary ~ "oops</button>
+  </div>
+  <button class="btn go">Search</button>
+  <div class="out"></div>
+</template>
+
+<script type="module">
+import { buildRestrictedJql, isIssueVisible, matchingLevelNames, JqlRejectedError } from '../src/lib/jql.js';
+
+const BASE = 'https://your-site.atlassian.net';
+const desks = [
+  { id: 1, projectKey: 'ITS', projectName: 'IT Support' },
+  { id: 2, projectKey: 'CS', projectName: 'Customer Support' },
+  { id: 3, projectKey: 'HR', projectName: 'HR Service Desk' },
+];
+let allowed = ['ITS', 'CS'];
+const customerOrgs = ['Acme Ltd'];
+const allLevels = ['Acme Ltd', 'Globex Corp', 'Initech', 'Internal'];
+
+const mk = (key, summary, status, cat, rt, reporter, prio, created, updated, level) =>
+  ({ key, fields: { summary, status: { name: status, statusCategory: { key: cat } }, requestType: rt, reporter: { displayName: reporter },
+     priority: { name: prio }, created, updated, security: level ? { name: level } : null, project: { key: key.split('-')[0] } } });
+const issues = [
+  mk('ITS-101', 'VPN disconnects every 10 minutes', 'In Progress', 'indeterminate', 'Get IT help', 'Jane Doe', 'High', '2026-11-02', '2026-11-28', 'Acme Ltd'),
+  mk('ITS-104', 'New laptop for onboarding', 'Waiting for support', 'new', 'Request new hardware', 'Tom Baker', 'Medium', '2026-11-10', '2026-11-27', 'Acme Ltd'),
+  mk('ITS-110', 'VPN certificate expired', 'Resolved', 'done', 'Get IT help', 'Ann Lee', 'High', '2026-10-15', '2026-10-20', 'Acme Ltd'),
+  mk('CS-55', 'Invoice shows wrong VAT', 'In Progress', 'indeterminate', 'Billing question', 'Tom Baker', 'Low', '2026-11-18', '2026-11-30', 'Acme Ltd'),
+  mk('CS-58', 'Export to CSV fails', 'Waiting for customer', 'indeterminate', 'Report a bug', 'Jane Doe', 'High', '2026-11-25', '2026-11-29', 'Acme Ltd'),
+  mk('ITS-102', 'Globex: printer offline', 'In Progress', 'indeterminate', 'Get IT help', 'Bob Globex', 'Medium', '2026-11-05', '2026-11-26', 'Globex Corp'),
+  mk('CS-60', 'Initech: password reset', 'Resolved', 'done', 'Account access', 'Peter Gibbons', 'Low', '2026-11-12', '2026-11-13', 'Initech'),
+  mk('ITS-120', 'Jane: monitor flickers (no security level)', 'Open', 'new', 'Get IT help', 'Jane Doe', 'Low', '2026-11-29', '2026-11-29', null),
+  mk('ITS-130', 'Internal: rotate service credentials', 'In Progress', 'indeterminate', '', 'IT Agent', 'High', '2026-11-20', '2026-11-30', 'Internal'),
+  mk('HR-12', 'Acme: payroll question', 'Open', 'new', 'Ask HR', 'Jane Doe', 'Medium', '2026-11-21', '2026-11-22', 'Acme Ltd'),
+];
+
+// Stand-in for Jira's JQL engine: supports  field = "v" | field ~ "v"  joined by AND, plus ORDER BY.
+function fakeJira(jql) {
+  const [where, order] = jql.split(/\s+ORDER BY\s+/i);
+  const conds = [...where.matchAll(/(\w+)\s*(=|~)\s*(?:"([^"]*)"|([\w-]+))/g)].map((m) => ({ f: m[1].toLowerCase(), op: m[2], v: (m[3] ?? m[4]).toLowerCase() }));
+  const lists = [...where.matchAll(/(project|level) in \(([^)]*)\)/g)].map((m) => ({ f: m[1], vals: [...m[2].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1]) }));
+  const get = (i, f) => ({ status: i.fields.status.name, summary: i.fields.summary, priority: i.fields.priority.name, reporter: i.fields.reporter.displayName }[f] ?? '').toLowerCase();
+  let res = issues.filter((i) =>
+    lists.every((l) => l.f === 'project' ? l.vals.includes(i.fields.project.key) : l.vals.includes(i.fields.security?.name)) &&
+    conds.filter((c) => !['project', 'level'].includes(c.f)).every((c) => c.op === '=' ? get(i, c.f) === c.v : get(i, c.f).includes(c.v)));
+  const [field, dir] = (order || 'updated DESC').split(/\s+/);
+  const k = { created: 'created', updated: 'updated', key: 'key' }[field.toLowerCase()] || 'updated';
+  res.sort((a, b) => (k === 'key' ? a.key : a.fields[k]).localeCompare(k === 'key' ? b.key : b.fields[k]) * (/desc/i.test(dir || '') ? -1 : 1));
+  return res;
+}
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function mountSearch(container) {
+  container.innerHTML = '';
+  container.appendChild(document.getElementById('searchTpl').content.cloneNode(true));
+  const ta = container.querySelector('.jql'), out = container.querySelector('.out');
+  container.querySelectorAll('.examples button').forEach((b) => b.onclick = () => { ta.value = b.textContent; run(); });
+  container.querySelector('.go').onclick = run;
+  function run() {
+    const levelNames = matchingLevelNames(customerOrgs, allLevels);
+    let finalJql;
+    try { finalJql = buildRestrictedJql({ customerJql: ta.value, projectKeys: allowed, levelNames }); }
+    catch (e) { out.innerHTML = `<div class="msg error">${esc(e instanceof JqlRejectedError ? e.message : 'Search failed.')}</div>`; return; }
+    if (!finalJql) { out.innerHTML = '<div class="msg info">Your organization has no tickets available here.</div>'; return; }
+    const rows = fakeJira(finalJql).filter((i) => isIssueVisible(i, { projectKeys: allowed, levelNames }));
+    const desk = Object.fromEntries(desks.map((d) => [d.projectKey, d.id]));
+    out.innerHTML = `<div class="tablewrap"><table><thead><tr><th>Key</th><th>Summary</th><th>Status</th><th>Request type</th><th>Reporter</th><th>Priority</th><th>Created</th><th>Updated</th></tr></thead><tbody>${
+      rows.length ? rows.map((i) => { const f = i.fields; return `<tr>
+        <td><a href="${BASE}/servicedesk/customer/portal/${desk[f.project.key]}/${i.key}" target="_blank" rel="noopener" title="Opens the request in the customer portal">${i.key}</a></td>
+        <td>${esc(f.summary)}</td><td><span class="lz ${f.status.statusCategory.key}">${esc(f.status.name)}</span></td>
+        <td>${esc(f.requestType)}</td><td>${esc(f.reporter.displayName)}</td><td>${esc(f.priority.name)}</td>
+        <td>${new Date(f.created).toLocaleDateString()}</td><td>${new Date(f.updated).toLocaleDateString()}</td></tr>`; }).join('')
+      : '<tr><td colspan="8" style="text-align:center;color:var(--subtle);padding:24px">No tickets match your query.</td></tr>'}</tbody></table></div>
+      <details><summary>JQL actually executed by the app (not shown to customers in the real app)</summary><code>${esc(finalJql)}</code></details>`;
+  }
+  run();
+}
+
+// Admin
+function renderAdmin() {
+  const chips = document.getElementById('chips'), sel = document.getElementById('addProject');
+  chips.innerHTML = allowed.map((k) => { const d = desks.find((x) => x.projectKey === k); return `<span class="chip">${esc(d.projectName)} (${k}) <button data-k="${k}" aria-label="Remove">×</button></span>`; }).join('') || '<span class="help" style="margin:4px">No projects selected</span>';
+  chips.querySelectorAll('button').forEach((b) => b.onclick = () => { allowed = allowed.filter((k) => k !== b.dataset.k); renderAdmin(); });
+  const rest = desks.filter((d) => !allowed.includes(d.projectKey));
+  sel.innerHTML = `<option value="">${rest.length ? 'Add a service project…' : 'All service projects selected'}</option>` + rest.map((d) => `<option value="${d.projectKey}">${esc(d.projectName)} (${d.projectKey})</option>`).join('');
+  sel.onchange = () => { if (sel.value) { allowed.push(sel.value); renderAdmin(); } };
+}
+document.getElementById('save').onclick = () => {
+  document.getElementById('adminMsg').innerHTML = '<div class="msg ok">Saved.</div>';
+  mountSearch(document.getElementById('headerPanel'));
+};
+
+// Data
+function renderData() {
+  const levelNames = matchingLevelNames(customerOrgs, allLevels);
+  document.getElementById('dataTable').innerHTML = '<tr><th>Key</th><th>Summary</th><th>Project</th><th>Security level</th><th>Visible to Jane?</th></tr>' +
+    issues.map((i) => { const v = isIssueVisible(i, { projectKeys: allowed, levelNames });
+      const why = v ? 'yes' : !i.fields.security ? 'no: no security level' : !allowed.includes(i.fields.project.key) ? 'no: project not allowed' : 'no: level ≠ her org';
+      return `<tr><td>${i.key}</td><td>${esc(i.fields.summary)}</td><td>${i.fields.project.key}</td><td>${esc(i.fields.security?.name ?? '—')}</td><td class="${v ? 'vis' : 'novis'}">${why}</td></tr>`; }).join('');
+}
+
+// View switching
+const views = { portal: 'portalView', admin: 'adminView', data: 'dataView' };
+const overlay = document.getElementById('overlay'), menu = document.getElementById('menu');
+function show(v) {
+  document.querySelectorAll('.switch button').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
+  const base = v === 'modal' ? 'portal' : v;
+  Object.entries(views).forEach(([k, id]) => document.getElementById(id).classList.toggle('hidden', k !== base));
+  overlay.classList.toggle('hidden', v !== 'modal');
+  menu.classList.add('hidden');
+  if (v === 'modal') mountSearch(document.getElementById('modalPanel'));
+  if (v === 'admin') { renderAdmin(); document.getElementById('adminMsg').innerHTML = ''; }
+  if (v === 'data') renderData();
+}
+document.querySelectorAll('.switch button').forEach((b) => b.onclick = () => show(b.dataset.view));
+document.getElementById('avatar').onclick = () => menu.classList.toggle('hidden');
+document.getElementById('openModal').onclick = () => show('modal');
+document.getElementById('closeModal').onclick = () => show('portal');
+mountSearch(document.getElementById('headerPanel'));
+</script>
+</body>
+</html>

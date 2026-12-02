@@ -1,0 +1,64 @@
+modules:
+  # Compact search panel on the help center home page
+  jiraServiceManagement:portalHeader:
+    - key: jql-portal-header
+      resource: portal-ui
+      render: native
+      resolver:
+        function: resolver
+      pages:
+        - help_center
+      viewportSize: large
+      unlicensedAccess:
+        # portal-only customers / users without a Jira license
+        - customer
+        - unlicensed
+
+  # "Reporting" modal from the portal user menu (search + charts)
+  jiraServiceManagement:portalUserMenuAction:
+    - key: jql-portal-menu
+      title: Reporting
+      resource: portal-ui
+      render: native
+      resolver:
+        function: resolver
+      # xlarge is the widest size that works here. Custom {width,...} passes the schema, but on the
+      # sandbox it either hid the menu item (95vw + height) or was ignored and broke invoke() (1600px).
+      viewportSize: xlarge
+      unlicensedAccess:
+        - customer
+        - unlicensed
+
+  # Admin configuration (allowed projects)
+  jira:adminPage:
+    - key: jql-portal-admin
+      title: Portal JQL search
+      resource: admin-ui
+      render: native
+      resolver:
+        function: resolver
+
+  function:
+    - key: resolver
+      handler: index.handler
+
+resources:
+  - key: portal-ui
+    path: src/frontend/portal.jsx
+  - key: admin-ui
+    path: src/frontend/admin.jsx
+
+permissions:
+  scopes:
+    - read:jira-work # JQL search, issue fields, mypermissions
+    - read:jira-user # reporter display names
+    - read:servicedesk-request # list service desks (portal links)
+    - manage:servicedesk-customer # read the customer's organizations
+    - manage:jira-configuration # list issue security levels
+    - manage:jira-project # legacy security scheme API (fallback)
+    - storage:app # admin configuration
+
+app:
+  id: ari:cloud:ecosystem::app/78306e79-6b92-46fa-87f5-5894cbf658d5
+  runtime:
+    name: nodejs22.x
