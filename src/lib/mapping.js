@@ -1,104 +1,91 @@
-// Organization → project mappings (admin). Pure helpers, no Forge imports, unit-testable.
+// Organization → dedicated Jira user mappings (admin). Pure helpers, no Forge imports, unit-testable.
 //
-// An admin can give an organization access to extra projects (e.g. a Jira Software project such as
-// SGSTLG), either directly or through a named "project group" defined in the app. Per mapping the admin
-// decides whether the security level rule still applies inside those projects:
-//   requireLevel: true  → only tickets whose security level name equals the organization name
-//   requireLevel: false → every ticket in the project, whatever its security level (whole project)
+// An admin can give an organization a dedicated Jira user (for example "portal-acme@…"). Its normal Jira
+// permissions (project roles / permission schemes and issue security levels) decide which extra tickets the
+// organization's customers can see. The app signs in as that user with its API token only to read what the user
+// may browse: the projects it can browse and, per project, the security levels it can see. Those become extra
+// scope rules ("grants") on top of the classic rule (service projects + level named like the organization).
 import { matchingLevelNames } from './jql.js';
 
-export const MAX_GROUPS = 50;
 export const MAX_MAPPINGS = 300;
-export const MAX_PROJECTS_PER_ENTRY = 100;
-const MAX_NAME = 80;
+/** Projects read per dedicated user; more than this is cut off (and logged). */
+export const MAX_GRANT_PROJECTS = 200;
+const MAX_EMAIL = 254;
+const MAX_TOKEN = 1000;
 
 export class MappingInputError extends Error {}
 
-const cleanKeys = (keys, known, where) => {
-  if (keys === undefined || keys === null) return [];
-  if (!Array.isArray(keys)) throw new MappingInputError(`${where}: invalid project list.`);
-  const unknown = keys.filter((k) => !known.has(k));
-  if (unknown.length) throw new MappingInputError(`${where}: unknown project(s) ${unknown.slice(0, 3).join(', ')}.`);
-  const out = [...new Set(keys)];
-  if (out.length > MAX_PROJECTS_PER_ENTRY) throw new MappingInputError(`${where}: at most ${MAX_PROJECTS_PER_ENTRY} projects.`);
-  return out;
-};
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** Validate project groups: [{ id, name, projectKeys }]. */
-export function normaliseProjectGroups(groups, knownProjectKeys) {
-  if (groups === undefined || groups === null) return [];
-  if (!Array.isArray(groups)) throw new MappingInputError('Invalid project group list.');
-  if (groups.length > MAX_GROUPS) throw new MappingInputError(`At most ${MAX_GROUPS} project groups.`);
-  const known = new Set(knownProjectKeys);
-  const seenNames = new Set();
-  return groups.map((g, i) => {
-    const where = `Project group ${i + 1}`;
-    const name = String(g?.name ?? '').trim().slice(0, MAX_NAME);
-    if (!name) throw new MappingInputError(`${where}: please give it a name.`);
-    if (seenNames.has(name.toLowerCase())) throw new MappingInputError(`${where}: the name "${name}" is used twice.`);
-    seenNames.add(name.toLowerCase());
-    const projectKeys = cleanKeys(g.projectKeys, known, `${where} (${name})`);
-    if (!projectKeys.length) throw new MappingInputError(`${where} (${name}): choose at least one project.`);
-    return { id: typeof g.id === 'string' && g.id ? g.id.slice(0, 64) : null, name, projectKeys };
-  });
-}
-
-/** Validate org mappings: [{ id, org, projectKeys, groupIds, requireLevel }]. */
-export function normaliseOrgMappings(mappings, { knownOrgNames, knownProjectKeys, groupIds }) {
+/**
+ * Validate org mappings from the admin page: [{ id?, org, email, token? }].
+ * `existing` are the stored mappings (to know which already have a token).
+ * Returns [{ id, org, email, token }] where token is a new token or null (= keep the stored one).
+ */
+export function normaliseOrgMappings(mappings, { knownOrgNames, existing = [] }) {
   if (mappings === undefined || mappings === null) return [];
   if (!Array.isArray(mappings)) throw new MappingInputError('Invalid mapping list.');
   if (mappings.length > MAX_MAPPINGS) throw new MappingInputError(`At most ${MAX_MAPPINGS} mappings.`);
   const orgs = new Set(knownOrgNames);
-  const known = new Set(knownProjectKeys);
-  const groups = new Set(groupIds);
+  const stored = new Map(existing.filter((m) => m?.id).map((m) => [m.id, m]));
+  const seenOrgs = new Set();
   return mappings.map((m, i) => {
     const where = `Mapping ${i + 1}`;
     if (typeof m?.org !== 'string' || !orgs.has(m.org)) throw new MappingInputError(`${where}: choose an existing organization.`);
-    const projectKeys = cleanKeys(m.projectKeys, known, `${where} (${m.org})`);
-    if (m.groupIds !== undefined && m.groupIds !== null && !Array.isArray(m.groupIds)) {
-      throw new MappingInputError(`${where} (${m.org}): invalid project groups.`);
+    if (seenOrgs.has(m.org)) throw new MappingInputError(`${where}: "${m.org}" already has a dedicated user.`);
+    seenOrgs.add(m.org);
+    const email = String(m.email ?? '').trim().toLowerCase();
+    if (!EMAIL.test(email) || email.length > MAX_EMAIL) {
+      throw new MappingInputError(`${where} (${m.org}): enter the dedicated user's email address.`);
     }
-    const gIds = [...new Set(m.groupIds ?? [])];
-    const unknownGroup = gIds.find((g) => !groups.has(g));
-    if (unknownGroup) throw new MappingInputError(`${where} (${m.org}): unknown project group.`);
-    if (!projectKeys.length && !gIds.length) {
-      throw new MappingInputError(`${where} (${m.org}): choose at least one project or project group.`);
-    }
-    return {
-      id: typeof m.id === 'string' && m.id ? m.id.slice(0, 64) : null,
-      org: m.org,
-      projectKeys,
-      groupIds: gIds,
-      requireLevel: m.requireLevel !== false,
-    };
+    const id = typeof m.id === 'string' && stored.has(m.id) ? m.id : null;
+    const token = typeof m.token === 'string' && m.token.trim() ? m.token.trim() : null;
+    if (token && token.length > MAX_TOKEN) throw new MappingInputError(`${where} (${m.org}): the API token is too long.`);
+    // A changed email needs a new token: the stored one belongs to the old account.
+    const keepsToken = id && stored.get(id).email === email;
+    if (!token && !keepsToken) throw new MappingInputError(`${where} (${m.org}): enter the dedicated user's API token.`);
+    return { id, org: m.org, email, token };
   });
+}
+
+/**
+ * Turn what a dedicated user can browse into scope rules:
+ * projectLevels = [{ key, levels: [security level names the user can see] }].
+ * In each project the user sees tickets without a security level plus tickets with one of its levels.
+ * Projects with the same level list share one rule (shorter JQL).
+ */
+export function grantsFromPermissions(projectLevels) {
+  const byLevels = new Map();
+  for (const p of projectLevels ?? []) {
+    if (!p?.key) continue;
+    const levels = [...new Set(p.levels ?? [])].sort();
+    const k = JSON.stringify(levels);
+    if (!byLevels.has(k)) byLevels.set(k, { projectKeys: [], levelNames: levels, allowNoLevel: true });
+    byLevels.get(k).projectKeys.push(p.key);
+  }
+  return [...byLevels.values()].map((r) => ({ ...r, projectKeys: [...new Set(r.projectKeys)].sort() }));
 }
 
 /**
  * Visibility rules for a set of (effective) organizations:
  *  - base rule: admin-selected service projects, security level = one of the organizations
- *  - one rule per mapping of those organizations (level rule on: that organization's level only;
- *    off: any level)
- * Rules with the same level list are merged. Returns [{ projectKeys, levelNames | null }].
+ *  - the grants of the dedicated users of those organizations (grantsByOrg: { org: rules })
+ * Rules with the same level list are merged. Returns [{ projectKeys, levelNames, allowNoLevel? }].
  */
-export function buildScopeRules({ orgs, baseProjectKeys, allLevelNames, mappings, groups }) {
-  const byLevels = new Map(); // JSON(levelNames) -> { projectKeys:Set, levelNames }
-  const add = (projectKeys, levelNames) => {
-    if (!projectKeys.length || (levelNames !== null && !levelNames.length)) return;
-    const k = JSON.stringify(levelNames);
-    if (!byLevels.has(k)) byLevels.set(k, { projectKeys: new Set(), levelNames });
-    projectKeys.forEach((p) => byLevels.get(k).projectKeys.add(p));
+export function buildScopeRules({ orgs, baseProjectKeys, allLevelNames, grantsByOrg = {} }) {
+  const merged = new Map();
+  const add = ({ projectKeys, levelNames, allowNoLevel = false }) => {
+    if (!projectKeys?.length || (!levelNames?.length && !allowNoLevel)) return;
+    const k = JSON.stringify([levelNames, allowNoLevel]);
+    if (!merged.has(k)) merged.set(k, { projectKeys: new Set(), levelNames, allowNoLevel });
+    projectKeys.forEach((p) => merged.get(k).projectKeys.add(p));
   };
-  add(baseProjectKeys ?? [], matchingLevelNames(orgs, allLevelNames));
-  const groupById = new Map((groups ?? []).map((g) => [g.id, g]));
-  for (const m of mappings ?? []) {
-    if (!orgs.includes(m.org)) continue;
-    const keys = [...new Set([...(m.projectKeys ?? []), ...(m.groupIds ?? []).flatMap((id) => groupById.get(id)?.projectKeys ?? [])])];
-    add(keys, m.requireLevel === false ? null : matchingLevelNames([m.org], allLevelNames));
-  }
-  return [...byLevels.values()].map((r) => ({
+  add({ projectKeys: baseProjectKeys ?? [], levelNames: matchingLevelNames(orgs, allLevelNames) });
+  for (const org of orgs) for (const g of grantsByOrg[org] ?? []) add(g);
+  return [...merged.values()].map((r) => ({
     projectKeys: [...r.projectKeys].sort(),
-    levelNames: r.levelNames === null ? null : [...r.levelNames].sort(),
+    levelNames: [...r.levelNames].sort(),
+    ...(r.allowNoLevel ? { allowNoLevel: true } : {}),
   }));
 }
 

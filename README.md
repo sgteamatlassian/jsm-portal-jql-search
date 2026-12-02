@@ -9,11 +9,12 @@ the name of one of the customer's JSM organizations**. Clicking a key opens the 
 
 ## Where it appears
 
-Everything is in one place: **"Reporting"** on the help center home (Custom UI, `static/dashboard`).
+Everything is in one place: **"Reporting"** in the portal user menu (Custom UI, `static/dashboard`). Nothing is
+added to the help center page itself.
 
 | Location | Module |
 |---|---|
-| Help center home, top panel **"▸ Reporting"** (collapsed by default; the open/closed state is remembered per browser) | `jiraServiceManagement:portalHeader` (`jql-portal-header`, `pages: help_center`, no `viewportSize` so the frame resizes to its content) |
+| Portal user menu (avatar, top right) → **"Reporting"** (modal) | `jiraServiceManagement:portalUserMenuAction` (`jql-portal-menu`, `viewportSize: xlarge`) |
 
 **Everything is a dashboard.** The dashboard picker starts with the built-in **Quick search** dashboard: one
 "Filter results" table plus the saved-filter bar (pick a filter or type JQL → Search; *Save as filter*,
@@ -21,18 +22,18 @@ Everything is in one place: **"Reporting"** on the help center home (Custom UI, 
 show below the table. All other entries are dashboards (own, shared, published, recommended); their gadgets can
 copy the JQL of any saved filter.
 
-The panel makes no API calls until it's opened. Tickets without a portal page open in the read-only ticket view
-inside the panel (← Back returns to the dashboard with its page and sort kept).
+The app makes no API calls until the modal is opened. Tickets without a portal page open in the read-only ticket
+view inside the modal (← Back returns to the dashboard with its page and sort kept).
 
 The list's **Type** column shows the work item type icon, with the type and request type on hover. The backend
 fetches icons with app permissions and returns them inline as `data:` URIs, so customers don't need access to
 Jira's icon URLs. With app permissions, Jira returns icon URLs through `api.atlassian.com/ex/jira/<cloudId>/…`,
 so that prefix is removed before fetching.
 
-The panel's width comes from the portal layout (the full content width; 723px in an 819px window). The app fills
-100% of the frame, and the height follows the content (`viewportSize` is left out on purpose: with it, the frame
-stayed at 150px and scrolled inside); tables scroll sideways when they don't fit. (Earlier versions also had user-menu modals; custom modal sizes
-broke in the portal, see git history.)
+The modal uses `viewportSize: xlarge` (about 950px on a 1600px screen), the widest size that works. Custom sizes
+pass the manifest schema but break in the portal (checked on the sandbox, 2026-12-01): `{width: 95vw, height: 90vh}`
+hid the menu item, and `{width: 1600px}` was ignored and broke every backend call in the modal. Tables scroll
+sideways when they don't fit. (Until v2.30.0 Reporting was a panel on the help center; see git history.)
 
 | Location | Module |
 |---|---|
@@ -56,28 +57,43 @@ broke in the portal, see git history.)
 
 No org/level match → nothing is visible. Tickets without a security level are never shown, not even to their reporter.
 
-## Organization → project mappings (admin)
+## Organization → dedicated user (admin)
 
-On the admin page an organization can get access to more projects than the searchable service projects,
-for example a Jira Software project such as SGSTLG:
+On the admin page an organization can get a **dedicated Jira user** (for example `portal-acme@…`). Everything that
+user may see in Jira, its normal **Browse projects** permission (project roles or permission scheme) and its
+**issue security levels**, becomes visible to the organization's customers **on top of** the classic rule
+(service projects + level named like the organization). Permissions are managed in Jira, not in the app.
 
-- **Directly** (pick projects) or through a **project group** (a named set of projects defined in the app, reusable
-  for many organizations).
-- Per mapping the admin chooses the **security level rule**:
-  - *Level = organization* (default): only tickets whose security level name equals that organization's name.
-  - *Whole project*: every ticket in those projects, whatever its security level. Use only for projects that hold
-    nothing from other customers; the admin page warns about this, and saving logs `AUDIT mappings … whole-project`.
-- Mapped projects are fully searchable for that organization (JQL, filters, tables, charts, Links column).
-- Mappings of other organizations never apply. With view-as, the viewed organization's mappings apply.
-- Tickets of the searchable service projects open in the portal. Tickets of mapped projects open in the app's
+- The admin enters the user's **email and API token** (created while logged in as that user). Saving checks the
+  token against Jira (`/rest/api/3/myself`, and the email must match) before anything is stored. The token goes to
+  Forge **secret storage** (`kvs.setSecret`, key `mapping-token:<id>`). It isn't in the config, it isn't logged, and
+  it's never sent back to the browser. Removing a mapping deletes its token.
+- Using the token, the app reads **as that user** which projects it can browse (`/rest/api/3/project/search?action=browse`)
+  and which security levels it can see in each (`/rest/api/3/project/{key}/securitylevel`). In each project the
+  organization then sees tickets **without** a security level plus tickets with one of those levels
+  (`project in (…) AND (level is EMPTY OR level in (…))`). Searching itself still runs as the app, so paging,
+  sorting and totals stay exact.
+- The result is cached for **10 minutes** per mapping (`mapping-grants:<id>`); permission changes in Jira apply
+  within that time. Saving clears the cache. **Check access** on the admin page reads it fresh and lists the
+  projects and levels.
+- **Fails closed:** if the token is missing, revoked or rejected, the mapping grants nothing (the classic rule
+  still applies), the error is logged and shown under "Check access". It is retried after 2 minutes.
+- At most one dedicated user per organization; at most 200 projects per user are used.
+- Dedicated users of other organizations never apply. With view-as, the viewed organization's dedicated user applies.
+- Tickets of the searchable service projects open in the portal. Other tickets open in the app's
   **read-only ticket view** (approved fields, description, visible links; no comments).
+- Not covered: Browse permission granted only through "Reporter"/"Assignee", or security levels granted only
+  through a user field, depend on each ticket, so the project-level check can't apply them.
+- Calling the site with the token needs the egress permission `*.atlassian.net` (manifest `external.fetch.backend`).
+  That made 3.0.0 a major version, and it's no longer eligible for "Runs on Atlassian".
+- Saving logs `AUDIT mappings: … SG -> <accountId>`.
 
-Rules are built in `src/lib/mapping.js` (`buildScopeRules`) and enforced by `buildRestrictedJql` / `isIssueVisible`
-in `src/lib/jql.js`.
+Rules are built in `src/lib/mapping.js` (`grantsFromPermissions`, `buildScopeRules`) and enforced by
+`buildRestrictedJql` / `isIssueVisible` in `src/lib/jql.js`.
 
 ## Dashboards (Custom UI)
 
-Help center → **Reporting**. Built with Custom UI (plain React + CSS) because UI Kit tables can't scroll
+Portal user menu → **Reporting**. Built with Custom UI (plain React + CSS) because UI Kit tables can't scroll
 sideways, and a 12-column table doesn't fit the portal's width.
 
 - A dashboard has a name and up to 12 gadgets, full or half width (two side by side):
@@ -126,7 +142,7 @@ Notes:
 
 Admin page → **Author organizations** (default: `SG`; an empty list turns the feature off). Members of an
 author organization (portal customers or licensed agents, checked by their **real** org memberships on every
-request, never by view-as) get two extras in both the help center panel and the Reporting modal:
+request, never by view-as) get two extras in Reporting:
 
 | Feature | What it does |
 |---|---|
@@ -165,8 +181,7 @@ computes them itself (`src/lib/charts.js`, resolver `chartData`).
 - **Data:** the same visibility rule as search. Up to **1,000 tickets** in the query's order (default: most
   recently updated) are counted, and every ticket is re-checked before counting. If more match, the tab says
   "Based on the first 1,000 of about N".
-- **Layouts:** up to 6 gadgets (edited only in the Reporting modal; updating a filter from the help center
-  panel keeps its stored layout). "Edit gadgets" changes the current layout; saving or updating a filter stores
+- **Layouts:** up to 6 gadgets (updating a filter's JQL from Quick search keeps its stored layout). "Edit gadgets" changes the current layout; saving or updating a filter stores
   the layout with it. Admin presets can carry a layout too. Picking a filter with a layout loads it.
 - **Conditions per gadget:** "Edit gadgets" → **Conditions** on any gadget. Up to 3 conditions (AND), each
   "<field> is / is not <values>", e.g. *Status is not Closed*, plus a one-click **Exclude done tickets**
@@ -265,7 +280,13 @@ validation (columns, sort whitelist, JQL copies, limits).
 - [x] Reporting on the help center (2026-12-02, as SG admin, v2.30.0): collapsed header, opens to Quick search
       "1–20 of 7,495"; frame 723px wide in an 819px window (full content width), height follows content. Saved a
       private filter from the JQL box → selected and run, Update/Delete shown → deleted with confirmation.
-- [ ] Inline ticket view with ← Back (needs a mapped project), Update filter, filter charts below the table.
+- [x] Reporting in the user menu (2026-12-02, as SG admin, v2.31.0): no panel on the help center any more; user
+      menu → Reporting opens the modal with Quick search and real tickets (modal 651px in an 819px window).
+- [x] Dedicated user mapping (2026-12-02, v3.0.0): admin form renders; saving with a fake token reached the site
+      with Basic auth and was refused ("Jira rejected the email or API token"); nothing stored.
+- [ ] Dedicated user with a real API token: Check access lists its projects/levels; a customer of that org sees
+      the extra tickets; revoking the token removes them within 2–10 minutes.
+- [ ] Inline ticket view with ← Back (needs a dedicated user mapping), Update filter, filter charts below the table.
 - [ ] Dashboards as a portal-only customer; half-width gadgets side by side on a normal desktop screen (the test pane
       was only 800px wide, so they stacked); publish/recommend a dashboard and open it as a recipient; view-as with a
       mapping of another organization (must not apply; covered by unit tests).

@@ -1,14 +1,16 @@
 modules:
-  # "Reporting" on the help center home page (Custom UI, static/dashboard): dashboards with
-  # "Filter results" tables and charts, quick search and saved filters. Collapsed until opened.
+  # "Reporting" modal from the portal user menu (Custom UI, static/dashboard): dashboards with
+  # "Filter results" tables and charts, quick search and saved filters.
   # Built with `npm run build:ui` before `forge deploy`.
-  jiraServiceManagement:portalHeader:
-    - key: jql-portal-header
+  jiraServiceManagement:portalUserMenuAction:
+    - key: jql-portal-menu
+      title: Reporting
       resource: dashboard-ui
       resolver:
         function: resolver
-      pages:
-        - help_center
+      # xlarge is the widest size that works here. Custom {width,...} passes the schema, but on the
+      # sandbox it either hid the menu item (95vw + height) or was ignored and broke invoke() (1600px).
+      viewportSize: xlarge
       unlicensedAccess:
         # portal-only customers / users without a Jira license
         - customer
@@ -42,6 +44,12 @@ permissions:
     - manage:jira-configuration # list issue security levels
     - manage:jira-project # legacy security scheme API (fallback)
     - storage:app # admin configuration
+  external:
+    fetch:
+      backend:
+        # Calls signed in as an organization's dedicated Jira user (Basic auth with its API token) to read
+        # which projects and security levels that user can see. Only this site is called (from /serverInfo).
+        - address: '*.atlassian.net'
 
 app:
   id: ari:cloud:ecosystem::app/78306e79-6b92-46fa-87f5-5894cbf658d5

@@ -1,14 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRestrictedJql, isIssueVisible } from '../src/lib/jql.js';
-import { buildScopeRules, MappingInputError, normaliseOrgMappings, normaliseProjectGroups } from '../src/lib/mapping.js';
+import { buildScopeRules, grantsFromPermissions, MappingInputError, normaliseOrgMappings } from '../src/lib/mapping.js';
 
 const levels = ['Acme', 'Globex', 'SG'];
-const groups = [{ id: 'g1', name: 'STL projects', projectKeys: ['STLG', 'STLX'] }];
 const issue = (project, level) => ({ fields: { project: { key: project }, security: level ? { name: level } : null } });
 
-test('without mappings the scope is the classic rule', () => {
-  const rules = buildScopeRules({ orgs: ['Acme'], baseProjectKeys: ['SUP'], allLevelNames: levels, mappings: [], groups });
+test('without dedicated users the scope is the classic rule', () => {
+  const rules = buildScopeRules({ orgs: ['Acme'], baseProjectKeys: ['SUP'], allLevelNames: levels });
   assert.deepEqual(rules, [{ projectKeys: ['SUP'], levelNames: ['Acme'] }]);
   assert.equal(
     buildRestrictedJql({ customerJql: 'status = Open', rules }),
@@ -16,58 +15,58 @@ test('without mappings the scope is the classic rule', () => {
   );
 });
 
-test('mapping with level rule only adds that org level in the mapped projects', () => {
-  const mappings = [{ org: 'Acme', projectKeys: [], groupIds: ['g1'], requireLevel: true }];
-  const rules = buildScopeRules({ orgs: ['Acme'], baseProjectKeys: ['SUP'], allLevelNames: levels, mappings, groups });
-  assert.deepEqual(rules, [{ projectKeys: ['STLG', 'STLX', 'SUP'], levelNames: ['Acme'] }]);
-  assert.equal(isIssueVisible(issue('STLG', 'Acme'), { rules }), true);
-  assert.equal(isIssueVisible(issue('STLG', 'Globex'), { rules }), false);
-  assert.equal(isIssueVisible(issue('STLG', null), { rules }), false);
+test("a dedicated user's permissions become grants, grouped by level list", () => {
+  const grants = grantsFromPermissions([
+    { key: 'STLG', levels: ['Acme internal'] },
+    { key: 'DOCS', levels: [] },
+    { key: 'STLX', levels: ['Acme internal'] },
+  ]);
+  assert.deepEqual(grants, [
+    { projectKeys: ['STLG', 'STLX'], levelNames: ['Acme internal'], allowNoLevel: true },
+    { projectKeys: ['DOCS'], levelNames: [], allowNoLevel: true },
+  ]);
 });
 
-test('whole-project mapping ignores the level, but only in the mapped project', () => {
-  const mappings = [{ org: 'Acme', projectKeys: ['DOCS'], groupIds: [], requireLevel: false }];
-  const rules = buildScopeRules({ orgs: ['Acme'], baseProjectKeys: ['SUP'], allLevelNames: levels, mappings, groups });
+test('grants are added on top of the classic rule, with exact JQL', () => {
+  const grantsByOrg = { Acme: grantsFromPermissions([{ key: 'STLG', levels: ['Acme internal'] }, { key: 'DOCS', levels: [] }]) };
+  const rules = buildScopeRules({ orgs: ['Acme'], baseProjectKeys: ['SUP'], allLevelNames: levels, grantsByOrg });
   assert.deepEqual(rules, [
     { projectKeys: ['SUP'], levelNames: ['Acme'] },
-    { projectKeys: ['DOCS'], levelNames: null },
+    { projectKeys: ['STLG'], levelNames: ['Acme internal'], allowNoLevel: true },
+    { projectKeys: ['DOCS'], levelNames: [], allowNoLevel: true },
   ]);
-  const jql = buildRestrictedJql({ customerJql: 'a = b OR c = d', rules });
   assert.equal(
-    jql,
-    '((project in ("SUP") AND level in ("Acme")) OR (project in ("DOCS"))) AND (a = b OR c = d) ORDER BY updated DESC',
+    buildRestrictedJql({ customerJql: '', rules }),
+    '((project in ("SUP") AND level in ("Acme")) OR (project in ("STLG") AND (level is EMPTY OR level in ("Acme internal"))) OR ' +
+      '(project in ("DOCS") AND level is EMPTY)) ORDER BY updated DESC',
   );
-  assert.equal(isIssueVisible(issue('DOCS', null), { rules }), true);
-  assert.equal(isIssueVisible(issue('DOCS', 'Globex'), { rules }), true);
-  assert.equal(isIssueVisible(issue('SUP', 'Globex'), { rules }), false);
-  assert.equal(isIssueVisible(issue('SUP', null), { rules }), false);
-});
-
-test('mappings of other organizations never apply', () => {
-  const mappings = [{ org: 'Globex', projectKeys: ['DOCS'], groupIds: [], requireLevel: false }];
-  const rules = buildScopeRules({ orgs: ['Acme'], baseProjectKeys: ['SUP'], allLevelNames: levels, mappings, groups });
-  assert.equal(isIssueVisible(issue('DOCS', null), { rules }), false);
-});
-
-test('level rule in a mapping uses the mapped org level, not every org of the viewer', () => {
-  const mappings = [{ org: 'Acme', projectKeys: ['STLG'], groupIds: [], requireLevel: true }];
-  const rules = buildScopeRules({ orgs: ['Acme', 'Globex'], baseProjectKeys: ['SUP'], allLevelNames: levels, mappings, groups });
-  assert.equal(isIssueVisible(issue('SUP', 'Globex'), { rules }), true);
+  assert.equal(isIssueVisible(issue('STLG', null), { rules }), true);
+  assert.equal(isIssueVisible(issue('STLG', 'Acme internal'), { rules }), true);
   assert.equal(isIssueVisible(issue('STLG', 'Globex'), { rules }), false);
-  assert.equal(isIssueVisible(issue('STLG', 'Acme'), { rules }), true);
+  assert.equal(isIssueVisible(issue('DOCS', null), { rules }), true);
+  assert.equal(isIssueVisible(issue('DOCS', 'Acme'), { rules }), false);
+  // The classic rule still needs a level: a SUP ticket without one stays hidden.
+  assert.equal(isIssueVisible(issue('SUP', null), { rules }), false);
+  assert.equal(isIssueVisible(issue('OTHER', null), { rules }), false);
 });
 
-test('no base projects and no level: mapping alone can still grant whole-project access', () => {
-  const mappings = [{ org: 'Ops', projectKeys: ['DOCS'], groupIds: [], requireLevel: false }];
-  const rules = buildScopeRules({ orgs: ['Ops'], baseProjectKeys: ['SUP'], allLevelNames: levels, mappings, groups });
-  assert.deepEqual(rules, [{ projectKeys: ['DOCS'], levelNames: null }]);
+test('grants of other organizations never apply', () => {
+  const grantsByOrg = { Globex: grantsFromPermissions([{ key: 'DOCS', levels: [] }]) };
+  const rules = buildScopeRules({ orgs: ['Acme'], baseProjectKeys: ['SUP'], allLevelNames: levels, grantsByOrg });
+  assert.deepEqual(rules, [{ projectKeys: ['SUP'], levelNames: ['Acme'] }]);
+});
+
+test('a dedicated user alone can grant access when the org has no level', () => {
+  const grantsByOrg = { Ops: grantsFromPermissions([{ key: 'DOCS', levels: [] }]) };
+  const rules = buildScopeRules({ orgs: ['Ops'], baseProjectKeys: ['SUP'], allLevelNames: levels, grantsByOrg });
+  assert.deepEqual(rules, [{ projectKeys: ['DOCS'], levelNames: [], allowNoLevel: true }]);
   assert.equal(buildRestrictedJql({ customerJql: '', rules: [] }), null);
 });
 
 test('customer JQL cannot break out of a multi-rule scope', () => {
   const rules = [
     { projectKeys: ['SUP'], levelNames: ['Acme'] },
-    { projectKeys: ['DOCS'], levelNames: null },
+    { projectKeys: ['DOCS'], levelNames: [], allowNoLevel: true },
   ];
   assert.throws(() => buildRestrictedJql({ customerJql: 'a = b) OR (project = SECRET', rules }));
 });
@@ -77,21 +76,32 @@ test('server-built ORDER BY overrides the customer one', () => {
   assert.match(jql, /ORDER BY created ASC$/);
 });
 
-test('project groups and mappings are validated', () => {
-  const known = ['SUP', 'STLG', 'DOCS'];
-  assert.deepEqual(normaliseProjectGroups([{ name: ' STL ', projectKeys: ['STLG', 'STLG'] }], known), [
-    { id: null, name: 'STL', projectKeys: ['STLG'] },
+test('dedicated user mappings are validated', () => {
+  const ctx = { knownOrgNames: ['Acme', 'Globex'], existing: [{ id: 'm1', org: 'Acme', email: 'portal-acme@example.com' }] };
+  // New mapping: email + token required.
+  assert.deepEqual(normaliseOrgMappings([{ org: 'Globex', email: ' Portal-Globex@Example.com ', token: 'tok' }], ctx), [
+    { id: null, org: 'Globex', email: 'portal-globex@example.com', token: 'tok' },
   ]);
-  assert.throws(() => normaliseProjectGroups([{ name: 'x', projectKeys: ['NOPE'] }], known), MappingInputError);
-  assert.throws(() => normaliseProjectGroups([{ name: 'x', projectKeys: [] }], known), /at least one project/);
-  assert.throws(() => normaliseProjectGroups([{ name: 'a', projectKeys: ['SUP'] }, { name: 'A', projectKeys: ['SUP'] }], known), /twice/);
-
-  const ctx = { knownOrgNames: ['Acme'], knownProjectKeys: known, groupIds: ['g1'] };
-  assert.deepEqual(normaliseOrgMappings([{ org: 'Acme', projectKeys: ['DOCS'] }], ctx), [
-    { id: null, org: 'Acme', projectKeys: ['DOCS'], groupIds: [], requireLevel: true },
+  assert.throws(() => normaliseOrgMappings([{ org: 'Globex', email: 'portal-globex@example.com' }], ctx), /API token/);
+  // Existing mapping with the same email keeps its stored token.
+  assert.deepEqual(normaliseOrgMappings([{ id: 'm1', org: 'Acme', email: 'portal-acme@example.com' }], ctx), [
+    { id: 'm1', org: 'Acme', email: 'portal-acme@example.com', token: null },
   ]);
-  assert.equal(normaliseOrgMappings([{ org: 'Acme', groupIds: ['g1'], requireLevel: false }], ctx)[0].requireLevel, false);
-  assert.throws(() => normaliseOrgMappings([{ org: 'Hacker', projectKeys: ['DOCS'] }], ctx), /existing organization/);
-  assert.throws(() => normaliseOrgMappings([{ org: 'Acme', groupIds: ['g9'] }], ctx), /unknown project group/);
-  assert.throws(() => normaliseOrgMappings([{ org: 'Acme' }], ctx), /at least one project/);
+  // A changed email needs a new token.
+  assert.throws(() => normaliseOrgMappings([{ id: 'm1', org: 'Acme', email: 'other@example.com' }], ctx), /API token/);
+  // An unknown id is treated as new (cannot reuse someone else's stored token).
+  assert.throws(() => normaliseOrgMappings([{ id: 'zz', org: 'Acme', email: 'portal-acme@example.com' }], ctx), /API token/);
+  assert.throws(() => normaliseOrgMappings([{ org: 'Hacker', email: 'a@b.co', token: 't' }], ctx), /existing organization/);
+  assert.throws(() => normaliseOrgMappings([{ org: 'Acme', email: 'not-an-email', token: 't' }], ctx), MappingInputError);
+  assert.throws(
+    () =>
+      normaliseOrgMappings(
+        [
+          { org: 'Acme', email: 'a@b.co', token: 't' },
+          { org: 'Acme', email: 'c@d.co', token: 't' },
+        ],
+        ctx,
+      ),
+    /already has a dedicated user/,
+  );
 });

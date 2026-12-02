@@ -8,7 +8,7 @@ import { DashboardEditor, DEFAULT_COLUMNS } from './editor';
 import { TableGadget } from './table';
 import { FilterBar } from './filters';
 
-// Custom UI "Reporting" panel on the help center (portal header).
+// Custom UI "Reporting" modal (portal user menu).
 // Everything is a dashboard: "Quick search" is a built-in one-table dashboard with saved filters.
 // Dashboards hold gadgets with their own JQL copies; every gadget runs with the viewer's own scope
 // on the server (tableData / chartData / issueDetail), so a shared dashboard never shows more than
@@ -313,42 +313,12 @@ function Reporting() {
   );
 }
 
-const openState = {
-  get: () => {
-    try {
-      return localStorage.getItem('reporting-open') === '1';
-    } catch {
-      return false;
-    }
-  },
-  set: (v) => {
-    try {
-      localStorage.setItem('reporting-open', v ? '1' : '0');
-    } catch {
-      /* private mode */
-    }
-  },
-};
-
-/** Help center panel: collapsed "Reporting" header; nothing is loaded until it is opened. */
+/** Portal user menu → "Reporting" modal. */
 function App() {
-  const [open, setOpen] = useState(openState.get());
   useEffect(() => {
     view.theme?.enable?.().catch(() => {});
   }, []);
-  const toggle = () => {
-    setOpen(!open);
-    openState.set(!open);
-  };
-  return (
-    <div className={`reporting ${open ? 'open' : ''}`}>
-      <button className="reporting-head" aria-expanded={open} onClick={toggle}>
-        <span className="chev">{open ? '▾' : '▸'}</span> Reporting
-        {!open && <span className="hint"> Search your tickets, saved filters and dashboards</span>}
-      </button>
-      {open && <Reporting />}
-    </div>
-  );
+  return <Reporting />;
 }
 
 createRoot(document.getElementById('root')).render(<App />);

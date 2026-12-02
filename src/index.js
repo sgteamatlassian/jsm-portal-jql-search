@@ -25,7 +25,14 @@ import {
   requiredFields,
   STANDARD_FIELDS,
 } from './lib/charts.js';
-import { buildScopeRules, MappingInputError, normaliseOrgMappings, normaliseProjectGroups, scopeProjectKeys } from './lib/mapping.js';
+import {
+  buildScopeRules,
+  grantsFromPermissions,
+  MappingInputError,
+  MAX_GRANT_PROJECTS,
+  normaliseOrgMappings,
+  scopeProjectKeys,
+} from './lib/mapping.js';
 import {
   availableColumns,
   adfToText,
@@ -327,18 +334,16 @@ async function resolveOrgs(accountId, viewAs, what) {
 async function getScope(accountId, viewAs, what = 'search') {
   if (!accountId) throw new UserFacingError('Please log in to search.');
   const config = await getConfig();
-  const { projectKeys = [], orgMappings = [], projectGroups = [] } = config;
+  const { projectKeys = [] } = config;
+  const orgMappings = dedicatedMappings(config);
   if (!projectKeys.length && !orgMappings.length) {
     throw new UserFacingError('Search is not configured yet. Please contact your administrator.');
   }
   const [{ orgs }, allLevels] = await Promise.all([resolveOrgs(accountId, viewAs, what), getAllSecurityLevelNames()]);
-  const rules = buildScopeRules({
-    orgs,
-    baseProjectKeys: projectKeys,
-    allLevelNames: allLevels,
-    mappings: orgMappings,
-    groups: projectGroups,
-  });
+  // Only the dedicated users of the effective organizations are consulted.
+  const mine = orgMappings.filter((m) => orgs.includes(m.org));
+  const grantsByOrg = Object.fromEntries(await Promise.all(mine.map(async (m) => [m.org, (await getGrants(m)).grants])));
+  const rules = buildScopeRules({ orgs, baseProjectKeys: projectKeys, allLevelNames: allLevels, grantsByOrg });
   console.info(`scope: ${orgs.length} org(s), ${rules.length} rule(s), ${scopeProjectKeys(rules).length} project(s)`);
   return { rules };
 }
@@ -790,8 +795,7 @@ resolver.define(
         projectKeys: config.projectKeys,
         chartFields: config.chartFields ?? [],
         authorOrgs: authorOrgsOf(config),
-        projectGroups: config.projectGroups ?? [],
-        orgMappings: config.orgMappings ?? [],
+        orgMappings: dedicatedMappings(config).map(publicMapping),
       },
       published: (published ?? []).map((p) => ({
         id: p.id,
@@ -1325,53 +1329,179 @@ resolver.define(
   }),
 );
 
-// --- Admin: mappings, project groups, shared dashboards ---------------------
+// --- Organization → dedicated Jira user ------------------------------------
+//
+// The admin stores, per organization, a dedicated Jira user's email + API token. The token lives in Forge
+// secret storage (never in the config, never sent back to the browser). With it the app reads, AS THAT USER,
+// which projects the user can browse and which security levels it can see there; customers of the
+// organization then get those tickets on top of the classic rule. Searching itself still runs as the app,
+// so paging, sorting and totals stay exact. Results are cached for GRANT_TTL_MS.
 
-/** All Jira projects (admin: targets for organization mappings). */
-function getAllProjects() {
-  return cached('allProjects', async () => {
-    const out = [];
-    for (let startAt = 0; ; startAt += 50) {
-      const res = await api.asApp().requestJira(route`/rest/api/3/project/search?startAt=${startAt}&maxResults=50&orderBy=key`, {
-        headers: { Accept: 'application/json' },
-      });
-      const page = await readJson(res, 'List projects');
-      out.push(...page.values.map((p) => ({ key: p.key, name: p.name, type: p.projectTypeKey })));
-      if (page.isLast || page.values.length === 0) return out;
-    }
+const GRANT_TTL_MS = 10 * 60 * 1000;
+const GRANT_ERROR_TTL_MS = 2 * 60 * 1000;
+const tokenKey = (id) => `mapping-token:${id}`;
+const grantKey = (id) => `mapping-grants:${id}`;
+
+/** Mappings in the current format (older project-based mappings are ignored). */
+const dedicatedMappings = (config) => (config.orgMappings ?? []).filter((m) => m?.id && m.org && m.email);
+const publicMapping = (m) => ({ id: m.id, org: m.org, email: m.email, accountId: m.accountId, displayName: m.displayName });
+
+/** The site's own base URL (https://<site>.atlassian.net), for calls signed in as a dedicated user. */
+function siteBaseUrl() {
+  return cached('siteBaseUrl', async () => {
+    const res = await api.asApp().requestJira(route`/rest/api/3/serverInfo`, { headers: { Accept: 'application/json' } });
+    const { baseUrl } = await readJson(res, 'Read site URL');
+    const url = new URL(baseUrl);
+    if (url.protocol !== 'https:' || !url.hostname.endsWith('.atlassian.net')) throw new Error(`Unexpected site URL ${baseUrl}`);
+    return url.origin;
   });
 }
 
-resolver.define(
-  'listProjects',
-  handle('Loading projects', async (req) => {
-    await assertJiraAdmin(req);
-    return { projects: await getAllProjects() };
-  }),
-);
+/** GET a Jira REST path signed in as a dedicated user (Basic auth with its API token). */
+async function getAsDedicatedUser(email, token, path) {
+  const res = await api.fetch(`${await siteBaseUrl()}${path}`, {
+    headers: {
+      Accept: 'application/json',
+      Authorization: `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`,
+    },
+    redirect: 'error',
+  });
+  if (res.status === 401 || res.status === 403) {
+    const err = new Error(`Dedicated user ${email}: HTTP ${res.status} on ${path.split('?')[0]}`);
+    err.auth = true;
+    throw err;
+  }
+  return readJson(res, `Dedicated user request ${path.split('?')[0]}`);
+}
 
-/** Admin: save project groups + organization mappings. */
+/** What a dedicated user can browse: [{ key, levels }], plus whether the project list was cut off. */
+async function readUserPermissions(email, token) {
+  const keys = [];
+  let truncated = false;
+  for (let startAt = 0; ; startAt += 50) {
+    const page = await getAsDedicatedUser(email, token, `/rest/api/3/project/search?action=browse&maxResults=50&startAt=${startAt}&orderBy=key`);
+    keys.push(...page.values.map((p) => p.key));
+    if (keys.length >= MAX_GRANT_PROJECTS) {
+      truncated = keys.length > MAX_GRANT_PROJECTS || !page.isLast;
+      break;
+    }
+    if (page.isLast || !page.values.length) break;
+  }
+  const projects = keys.slice(0, MAX_GRANT_PROJECTS);
+  const out = [];
+  for (let i = 0; i < projects.length; i += 10) {
+    out.push(
+      ...(await Promise.all(
+        projects.slice(i, i + 10).map(async (key) => {
+          // "Returns all issue security levels for the project that the user has access to."
+          const r = await getAsDedicatedUser(email, token, `/rest/api/3/project/${encodeURIComponent(key)}/securitylevel`);
+          return { key, levels: (r.levels ?? []).map((l) => l.name) };
+        }),
+      )),
+    );
+  }
+  return { projectLevels: out, truncated };
+}
+
+/**
+ * Scope rules granted by a mapping's dedicated user, cached in KVS. Fails closed: if the token is missing
+ * or rejected, the mapping grants nothing (the classic rule still applies) and the error is logged.
+ */
+async function getGrants(mapping, { fresh = false } = {}) {
+  const now = Date.now();
+  if (!fresh) {
+    const hit = await kvs.get(grantKey(mapping.id));
+    if (hit && hit.email === mapping.email && hit.expires > now) return hit;
+  }
+  let entry;
+  try {
+    const token = await kvs.getSecret(tokenKey(mapping.id));
+    if (!token) throw new Error(`No API token stored for the dedicated user of ${mapping.org}`);
+    const { projectLevels, truncated } = await readUserPermissions(mapping.email, token);
+    const grants = grantsFromPermissions(projectLevels);
+    if (truncated) console.warn(`mapping ${mapping.org}: dedicated user can browse more than ${MAX_GRANT_PROJECTS} projects; cut off`);
+    entry = { email: mapping.email, grants, projectLevels, truncated, checked: new Date(now).toISOString(), expires: now + GRANT_TTL_MS };
+  } catch (e) {
+    console.error(`mapping ${mapping.org}: reading the dedicated user's permissions failed: ${e.message}`);
+    entry = {
+      email: mapping.email,
+      grants: [],
+      projectLevels: [],
+      error: e.auth ? 'Jira rejected the email or API token.' : 'Reading the permissions failed (see the app log).',
+      checked: new Date(now).toISOString(),
+      expires: now + GRANT_ERROR_TTL_MS,
+    };
+  }
+  await kvs.set(grantKey(mapping.id), entry);
+  return entry;
+}
+
+const grantSummary = (g) => ({
+  checked: g.checked,
+  error: g.error ?? null,
+  truncated: Boolean(g.truncated),
+  projects: (g.projectLevels ?? []).map((p) => ({ key: p.key, levels: p.levels })),
+});
+
+/**
+ * Admin: save the organization → dedicated user mappings. New tokens are checked against Jira (/myself)
+ * before anything is stored; removed mappings lose their token and cache.
+ */
 resolver.define(
   'saveMappings',
   handle('Saving the mappings', async (req) => {
     await assertJiraAdmin(req);
-    const payload = req.payload ?? {};
-    cache.delete('allProjects');
-    const [projects, orgNames] = await Promise.all([getAllProjects(), getAllOrgNames()]);
-    const knownProjectKeys = projects.map((p) => p.key);
-    const projectGroups = normaliseProjectGroups(payload.projectGroups, knownProjectKeys).map((g) => ({ ...g, id: g.id ?? randomUUID() }));
-    const orgMappings = normaliseOrgMappings(payload.orgMappings, {
-      knownOrgNames: orgNames,
-      knownProjectKeys,
-      groupIds: projectGroups.map((g) => g.id),
-    }).map((m) => ({ ...m, id: m.id ?? randomUUID() }));
-    await kvs.set(CONFIG_KEY, { ...(await getConfig()), projectGroups, orgMappings });
-    const wholeProject = orgMappings.filter((m) => !m.requireLevel).map((m) => m.org);
+    const config = await getConfig();
+    const existing = dedicatedMappings(config);
+    const input = normaliseOrgMappings(req.payload?.orgMappings, { knownOrgNames: await getAllOrgNames(), existing });
+
+    // Verify every new token first, so a typo never replaces a working token.
+    const saved = [];
+    for (const m of input) {
+      const prev = existing.find((x) => x.id === m.id);
+      if (!m.token) {
+        saved.push({ ...prev, org: m.org });
+        continue;
+      }
+      let me;
+      try {
+        me = await getAsDedicatedUser(m.email, m.token, '/rest/api/3/myself');
+      } catch (e) {
+        console.warn(`mapping ${m.org}: token check failed: ${e.message}`);
+        throw new UserFacingError(
+          e.auth ? `${m.org}: Jira rejected the email or API token of the dedicated user.` : `${m.org}: checking the API token failed.`,
+        );
+      }
+      if (me.emailAddress && me.emailAddress.toLowerCase() !== m.email) {
+        throw new UserFacingError(`${m.org}: the API token belongs to a different user.`);
+      }
+      saved.push({ id: m.id ?? randomUUID(), org: m.org, email: m.email, accountId: me.accountId, displayName: me.displayName, token: m.token });
+    }
+
+    for (const m of saved) if (m.token) await kvs.setSecret(tokenKey(m.id), m.token);
+    const keep = new Set(saved.map((m) => m.id));
+    for (const m of existing) {
+      if (!keep.has(m.id)) await kvs.deleteSecret(tokenKey(m.id));
+    }
+    for (const m of existing) await kvs.delete(grantKey(m.id));
+    const orgMappings = saved.map(publicMapping);
+    await kvs.set(CONFIG_KEY, { ...(await getConfig()), orgMappings, projectGroups: undefined });
     console.info(
-      `AUDIT mappings: admin ${req.context.accountId} saved ${projectGroups.length} group(s), ${orgMappings.length} mapping(s)` +
-        (wholeProject.length ? `; whole-project access for ${[...new Set(wholeProject)].join(', ')}` : ''),
+      `AUDIT mappings: admin ${req.context.accountId} saved ${orgMappings.length} dedicated user mapping(s)` +
+        (orgMappings.length ? `: ${orgMappings.map((m) => `${m.org} -> ${m.accountId}`).join(', ')}` : ''),
     );
-    return { projectGroups, orgMappings };
+    return { orgMappings };
+  }),
+);
+
+/** Admin: what a mapping's dedicated user grants right now (read fresh). */
+resolver.define(
+  'checkMapping',
+  handle('Checking the dedicated user', async (req) => {
+    await assertJiraAdmin(req);
+    const m = dedicatedMappings(await getConfig()).find((x) => x.id === req.payload?.id);
+    if (!m) throw new UserFacingError('This mapping no longer exists. Save the mappings first.');
+    return grantSummary(await getGrants(m, { fresh: true }));
   }),
 );
 

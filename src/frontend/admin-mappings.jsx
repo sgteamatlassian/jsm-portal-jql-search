@@ -16,278 +16,229 @@ import {
 
 const newId = () => `n-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 
-const LEVEL_OPTIONS = [
-  { value: 'level', label: "Only tickets with the organization's security level (recommended)" },
-  { value: 'whole', label: 'Whole project: every ticket, whatever its security level' },
-];
+/** One line per project the dedicated user can browse: "KEY (levels: A, B)". */
+function GrantList({ check }) {
+  if (!check) return null;
+  if (check.error) {
+    return (
+      <SectionMessage appearance="error">
+        <Text>{check.error} This organization gets no extra tickets until it is fixed.</Text>
+      </SectionMessage>
+    );
+  }
+  return (
+    <SectionMessage appearance="information">
+      <Stack space="space.050">
+        <Text>
+          {check.projects.length
+            ? `The dedicated user can browse ${check.projects.length} project(s). Customers of this organization also see these tickets (without a security level, or with one of the listed levels):`
+            : 'The dedicated user cannot browse any project, so this organization gets no extra tickets.'}
+        </Text>
+        {check.projects.map((p) => (
+          <Text key={p.key}>
+            {p.key}: {p.levels.length ? `no level, ${p.levels.join(', ')}` : 'only tickets without a security level'}
+          </Text>
+        ))}
+        {check.truncated && <Text>Only the first 200 projects are used.</Text>}
+      </Stack>
+    </SectionMessage>
+  );
+}
 
 /**
- * Admin: project groups + organization → project mappings (own Save button, saved via `saveMappings`).
- * Mapped projects become searchable for that organization (JQL, filters, tables, charts, links);
- * tickets there open in the app's read-only view when they have no portal page.
+ * Admin: organization → dedicated Jira user (own Save button, saved via `saveMappings`).
+ * The dedicated user's Jira permissions decide which extra tickets the organization's customers see.
  */
-export function MappingsSection({ call, initialGroups, initialMappings, orgNames, needOrgs }) {
-  const [projects, setProjects] = useState(null);
-  const [groups, setGroups] = useState(initialGroups);
+export function MappingsSection({ call, initialMappings, orgNames, needOrgs }) {
   const [mappings, setMappings] = useState(initialMappings);
-  const [groupDraft, setGroupDraft] = useState(null);
-  const [mapDraft, setMapDraft] = useState(null);
+  const [draft, setDraft] = useState(null); // { id, org, email, token, isNew }
   const [dirty, setDirty] = useState(false);
   const [msg, setMsg] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [checks, setChecks] = useState({}); // id -> summary | 'loading'
 
-  useEffect(() => {
-    call('listProjects').then((r) => (r.error ? setMsg({ appearance: 'error', text: r.error }) : setProjects(r.projects)));
-  }, []);
-
-  const projectOptions = (projects ?? []).map((p) => ({ value: p.key, label: `${p.name} (${p.key})${p.type === 'service_desk' ? '' : ` · ${p.type}`}` }));
-  const pick = (keys) => projectOptions.filter((o) => keys.includes(o.value));
-  const groupOptions = groups.map((g) => ({ value: g.id, label: g.name }));
-  const orgOptions = [...new Set([...(orgNames ?? []), ...(mapDraft?.org ? [mapDraft.org] : [])])].map((o) => ({ value: o, label: o }));
-  const groupName = (id) => groups.find((g) => g.id === id)?.name ?? '(removed group)';
+  const orgOptions = [...new Set([...(orgNames ?? []), ...(draft?.org ? [draft.org] : [])])]
+    .filter((o) => o === draft?.org || !mappings.some((m) => m.org === o && m.id !== draft?.id))
+    .map((o) => ({ value: o, label: o }));
 
   const touch = () => {
     setDirty(true);
     setMsg(null);
   };
 
-  const applyGroup = () => {
-    if (!groupDraft.name.trim()) return setMsg({ appearance: 'error', text: 'The project group needs a name.' });
-    if (!groupDraft.projectKeys.length) return setMsg({ appearance: 'error', text: 'Choose at least one project for the group.' });
-    const g = { id: groupDraft.id ?? newId(), name: groupDraft.name.trim(), projectKeys: groupDraft.projectKeys };
-    setGroups((list) => (groupDraft.id ? list.map((x) => (x.id === g.id ? g : x)) : [...list, g]));
-    setGroupDraft(null);
-    touch();
-  };
-
-  const removeGroup = (id) => {
-    setGroups((list) => list.filter((g) => g.id !== id));
-    setMappings((list) => list.map((m) => ({ ...m, groupIds: m.groupIds.filter((g) => g !== id) })).filter((m) => m.projectKeys.length || m.groupIds.length));
-    touch();
-  };
-
-  const applyMapping = () => {
-    if (!mapDraft.org) return setMsg({ appearance: 'error', text: 'Choose an organization.' });
-    if (!mapDraft.projectKeys.length && !mapDraft.groupIds.length) {
-      return setMsg({ appearance: 'error', text: 'Choose at least one project or project group.' });
+  const applyDraft = () => {
+    if (!draft.org) return setMsg({ appearance: 'error', text: 'Choose an organization.' });
+    if (!draft.email.trim()) return setMsg({ appearance: 'error', text: "Enter the dedicated user's email address." });
+    const stored = mappings.find((m) => m.id === draft.id);
+    const emailChanged = stored && stored.email !== draft.email.trim().toLowerCase();
+    if ((draft.isNew || emailChanged) && !draft.token.trim()) {
+      return setMsg({ appearance: 'error', text: "Enter the dedicated user's API token." });
     }
-    const m = { ...mapDraft, id: mapDraft.id ?? newId() };
-    setMappings((list) => (mapDraft.id ? list.map((x) => (x.id === m.id ? m : x)) : [...list, m]));
-    setMapDraft(null);
+    const m = { id: draft.id, org: draft.org, email: draft.email.trim().toLowerCase(), token: draft.token.trim() || undefined, pending: true };
+    setMappings((list) => (list.some((x) => x.id === m.id) ? list.map((x) => (x.id === m.id ? { ...x, ...m } : x)) : [...list, m]));
+    setDraft(null);
     touch();
   };
 
   const save = async () => {
     setSaving(true);
-    const res = await call('saveMappings', { projectGroups: groups, orgMappings: mappings });
+    const payload = mappings.map((m) => ({ id: m.id, org: m.org, email: m.email, token: m.token }));
+    const res = await call('saveMappings', { orgMappings: payload });
     setSaving(false);
     if (res.error) return setMsg({ appearance: 'error', text: res.error });
-    setGroups(res.projectGroups);
     setMappings(res.orgMappings);
+    setChecks({});
     setDirty(false);
-    setMsg({ appearance: 'success', text: 'Mappings saved.' });
+    setMsg({ appearance: 'success', text: 'Mappings saved. Use "Check access" to see what each dedicated user grants.' });
+  };
+
+  const check = async (id) => {
+    setChecks((c) => ({ ...c, [id]: 'loading' }));
+    const res = await call('checkMapping', { id });
+    setChecks((c) => ({ ...c, [id]: res.error ? { error: res.error, projects: [] } : res }));
   };
 
   return (
     <Stack space="space.200">
-      <Heading size="small">Organization → project mappings</Heading>
+      <Heading size="small">Organization → dedicated user</Heading>
       <Text>
-        Give an organization access to more projects (for example a Jira Software project), directly or through a
-        project group. Mapped projects become searchable for that organization in filters, dashboards and links.
-        Tickets without a portal page open in a read-only view inside the app (only approved fields are shown).
+        Give an organization a dedicated Jira user (for example portal-acme@yourcompany.com). Control what it may
+        see with normal Jira permissions: project roles or permission schemes (Browse projects) and issue security
+        levels. Customers of the organization then also see every ticket that user can see, in search, filters,
+        dashboards and links. Tickets without a portal page open in a read-only view inside the app.
+      </Text>
+      <Text>
+        Create an API token while logged in as the dedicated user (id.atlassian.com → Security → API tokens). The
+        token is kept in the app's secret storage and is never shown again. Changes to the user's permissions apply
+        within 10 minutes.
       </Text>
 
-      <Stack space="space.100">
-        <Text weight="bold">Project groups</Text>
-        <DynamicTable
-          head={{ cells: [{ key: 'n', content: 'Group' }, { key: 'p', content: 'Projects' }, { key: 'a', content: '' }] }}
-          rows={groups.map((g) => ({
-            key: g.id,
-            cells: [
-              { key: 'n', content: g.name },
-              { key: 'p', content: g.projectKeys.join(', ') },
-              {
-                key: 'a',
-                content: (
-                  <Inline space="space.050">
-                    <Button appearance="subtle" onClick={() => setGroupDraft({ ...g })}>
-                      Edit
+      <DynamicTable
+        head={{
+          cells: [
+            { key: 'o', content: 'Organization' },
+            { key: 'u', content: 'Dedicated user' },
+            { key: 's', content: 'Status' },
+            { key: 'a', content: '' },
+          ],
+        }}
+        rows={mappings.map((m) => ({
+          key: m.id,
+          cells: [
+            { key: 'o', content: m.org },
+            { key: 'u', content: m.displayName ? `${m.displayName} (${m.email})` : m.email },
+            {
+              key: 's',
+              content: m.pending ? <Lozenge appearance="moved">Not saved</Lozenge> : <Lozenge appearance="success">Token stored</Lozenge>,
+            },
+            {
+              key: 'a',
+              content: (
+                <Inline space="space.050">
+                  {!m.pending && (
+                    <Button appearance="subtle" onClick={() => check(m.id)} isDisabled={checks[m.id] === 'loading'}>
+                      {checks[m.id] === 'loading' ? 'Checking…' : 'Check access'}
                     </Button>
-                    <Button appearance="subtle" onClick={() => removeGroup(g.id)}>
-                      Remove
-                    </Button>
-                  </Inline>
-                ),
-              },
-            ],
-          }))}
-          emptyView="No project groups yet."
-        />
-        {!groupDraft ? (
-          <Inline>
-            <Button onClick={() => setGroupDraft({ id: null, name: '', projectKeys: [] })}>Add project group</Button>
-          </Inline>
-        ) : (
-          <Box padding="space.150" backgroundColor="color.background.neutral">
-            <Stack space="space.100">
-              <Label labelFor="group-name">Group name</Label>
-              <Textfield
-                id="group-name"
-                value={groupDraft.name}
-                maxLength={80}
-                onChange={(e) => {
-                  const name = e.target.value;
-                  setGroupDraft((d) => ({ ...d, name }));
-                }}
-              />
-              <Label labelFor="group-projects">Projects</Label>
-              <Select
-                inputId="group-projects"
-                isMulti
-                isLoading={!projects}
-                options={projectOptions}
-                value={pick(groupDraft.projectKeys)}
-                onChange={(v) => setGroupDraft((d) => ({ ...d, projectKeys: (v ?? []).map((x) => x.value) }))}
-              />
-              <Inline space="space.100">
-                <Button appearance="primary" onClick={applyGroup}>
-                  {groupDraft.id ? 'Update group' : 'Add group'}
-                </Button>
-                <Button appearance="subtle" onClick={() => setGroupDraft(null)}>
-                  Cancel
-                </Button>
-              </Inline>
-            </Stack>
-          </Box>
-        )}
-      </Stack>
+                  )}
+                  <Button
+                    appearance="subtle"
+                    onClick={() => {
+                      needOrgs();
+                      setDraft({ id: m.id, org: m.org, email: m.email, token: '', isNew: false });
+                    }}
+                  >
+                    Edit
+                  </Button>
+                  <Button
+                    appearance="subtle"
+                    onClick={() => {
+                      setMappings((list) => list.filter((x) => x.id !== m.id));
+                      touch();
+                    }}
+                  >
+                    Remove
+                  </Button>
+                </Inline>
+              ),
+            },
+          ],
+        }))}
+        emptyView="No dedicated users yet."
+      />
+      {mappings.map((m) => checks[m.id] && checks[m.id] !== 'loading' && (
+        <Stack key={`c-${m.id}`} space="space.050">
+          <Text weight="bold">{m.org}</Text>
+          <GrantList check={checks[m.id]} />
+        </Stack>
+      ))}
 
-      <Stack space="space.100">
-        <Text weight="bold">Mappings</Text>
-        <DynamicTable
-          head={{
-            cells: [
-              { key: 'o', content: 'Organization' },
-              { key: 'p', content: 'Projects / groups' },
-              { key: 'l', content: 'Security level rule' },
-              { key: 'a', content: '' },
-            ],
-          }}
-          rows={mappings.map((m) => ({
-            key: m.id,
-            cells: [
-              { key: 'o', content: m.org },
-              { key: 'p', content: [...m.projectKeys, ...m.groupIds.map((g) => `${groupName(g)} (group)`)].join(', ') },
-              {
-                key: 'l',
-                content: m.requireLevel ? (
-                  <Lozenge appearance="success">Level = organization</Lozenge>
-                ) : (
-                  <Lozenge appearance="moved">Whole project</Lozenge>
-                ),
-              },
-              {
-                key: 'a',
-                content: (
-                  <Inline space="space.050">
-                    <Button
-                      appearance="subtle"
-                      onClick={() => {
-                        needOrgs();
-                        setMapDraft({ ...m });
-                      }}
-                    >
-                      Edit
-                    </Button>
-                    <Button
-                      appearance="subtle"
-                      onClick={() => {
-                        setMappings((list) => list.filter((x) => x.id !== m.id));
-                        touch();
-                      }}
-                    >
-                      Remove
-                    </Button>
-                  </Inline>
-                ),
-              },
-            ],
-          }))}
-          emptyView="No mappings yet."
-        />
-        {!mapDraft ? (
-          <Inline>
-            <Button
-              onClick={() => {
-                needOrgs();
-                setMapDraft({ id: null, org: '', projectKeys: [], groupIds: [], requireLevel: true });
+      {!draft ? (
+        <Inline>
+          <Button
+            onClick={() => {
+              needOrgs();
+              setDraft({ id: newId(), org: '', email: '', token: '', isNew: true });
+            }}
+          >
+            Add dedicated user
+          </Button>
+        </Inline>
+      ) : (
+        <Box padding="space.150" backgroundColor="color.background.neutral">
+          <Stack space="space.100">
+            <Label labelFor="map-org">Organization</Label>
+            <Select
+              inputId="map-org"
+              isLoading={!Array.isArray(orgNames)}
+              options={orgOptions}
+              value={orgOptions.find((o) => o.value === draft.org) ?? null}
+              onChange={(v) => setDraft((d) => ({ ...d, org: v?.value ?? '' }))}
+            />
+            <Label labelFor="map-email">Dedicated user's email</Label>
+            <Textfield
+              id="map-email"
+              value={draft.email}
+              maxLength={254}
+              onChange={(e) => {
+                const email = e.target.value;
+                setDraft((d) => ({ ...d, email }));
               }}
-            >
-              Add mapping
-            </Button>
-          </Inline>
-        ) : (
-          <Box padding="space.150" backgroundColor="color.background.neutral">
-            <Stack space="space.100">
-              <Label labelFor="map-org">Organization</Label>
-              <Select
-                inputId="map-org"
-                isLoading={!Array.isArray(orgNames)}
-                options={orgOptions}
-                value={orgOptions.find((o) => o.value === mapDraft.org) ?? null}
-                onChange={(v) => setMapDraft((d) => ({ ...d, org: v?.value ?? '' }))}
-              />
-              <Label labelFor="map-projects">Projects</Label>
-              <Select
-                inputId="map-projects"
-                isMulti
-                isLoading={!projects}
-                options={projectOptions}
-                value={pick(mapDraft.projectKeys)}
-                onChange={(v) => setMapDraft((d) => ({ ...d, projectKeys: (v ?? []).map((x) => x.value) }))}
-              />
-              <Label labelFor="map-groups">Project groups</Label>
-              <Select
-                inputId="map-groups"
-                isMulti
-                options={groupOptions}
-                value={groupOptions.filter((o) => mapDraft.groupIds.includes(o.value))}
-                onChange={(v) => setMapDraft((d) => ({ ...d, groupIds: (v ?? []).map((x) => x.value) }))}
-              />
-              <Label labelFor="map-level">Which tickets in these projects</Label>
-              <Select
-                inputId="map-level"
-                options={LEVEL_OPTIONS}
-                value={LEVEL_OPTIONS[mapDraft.requireLevel ? 0 : 1]}
-                onChange={(v) => setMapDraft((d) => ({ ...d, requireLevel: v?.value !== 'whole' }))}
-              />
-              {!mapDraft.requireLevel && (
-                <SectionMessage appearance="warning">
-                  <Text>
-                    Members of this organization will see every ticket in these projects, including tickets with
-                    other organizations' security levels. Use this only for projects that contain nothing from other
-                    customers.
-                  </Text>
-                </SectionMessage>
-              )}
-              <Inline space="space.100">
-                <Button appearance="primary" onClick={applyMapping}>
-                  {mapDraft.id ? 'Update mapping' : 'Add mapping'}
-                </Button>
-                <Button appearance="subtle" onClick={() => setMapDraft(null)}>
-                  Cancel
-                </Button>
-              </Inline>
-            </Stack>
-          </Box>
-        )}
-      </Stack>
+            />
+            <Label labelFor="map-token">API token{draft.isNew ? '' : ' (leave empty to keep the stored token)'}</Label>
+            <Textfield
+              id="map-token"
+              type="password"
+              value={draft.token}
+              autoComplete="off"
+              onChange={(e) => {
+                const token = e.target.value;
+                setDraft((d) => ({ ...d, token }));
+              }}
+            />
+            <SectionMessage appearance="warning">
+              <Text>
+                Everything this user can see in Jira becomes visible to every customer of the organization. Use an
+                account that is only used for this, and give it only the projects and security levels the
+                organization should see.
+              </Text>
+            </SectionMessage>
+            <Inline space="space.100">
+              <Button appearance="primary" onClick={applyDraft}>
+                {draft.isNew ? 'Add' : 'Update'}
+              </Button>
+              <Button appearance="subtle" onClick={() => setDraft(null)}>
+                Cancel
+              </Button>
+            </Inline>
+          </Stack>
+        </Box>
+      )}
 
       <Inline space="space.100" alignBlock="center">
         <Button appearance="primary" onClick={save} isDisabled={saving || !dirty}>
-          Save mappings
+          {saving ? 'Checking tokens…' : 'Save mappings'}
         </Button>
-        {dirty && <Text>Unsaved mapping changes.</Text>}
+        {dirty && <Text>Unsaved changes. Saving checks each new token with Jira.</Text>}
       </Inline>
       {msg && (
         <SectionMessage appearance={msg.appearance}>
@@ -325,7 +276,7 @@ export function DashboardsSection({ call }) {
     <Stack space="space.100">
       <Heading size="small">Shared dashboards</Heading>
       <Text>
-        Recommended dashboards are created by Jira admins in the portal (help center → Reporting → New dashboard →
+        Recommended dashboards are created by Jira admins in the portal (user menu → Reporting → New dashboard →
         share as "Recommended"). Published dashboards come from author organizations. Deleting removes them for everyone.
       </Text>
       {error && (

@@ -41,7 +41,7 @@ const App = () => {
   const [chartFieldIds, setChartFieldIds] = useState([]);
   const [chartFieldNames, setChartFieldNames] = useState({}); // id -> name (from saved config)
   const [customFields, setCustomFields] = useState(null); // loaded on demand
-  const [mappingConfig, setMappingConfig] = useState(null); // { projectGroups, orgMappings }
+  const [mappingConfig, setMappingConfig] = useState(null); // { orgMappings }
 
   useEffect(() => {
     call('getAdminConfig').then((res) => {
@@ -52,7 +52,7 @@ const App = () => {
       setStandardFields(res.standardFields);
       setAuthorOrgs(res.config.authorOrgs ?? []);
       setPublished(res.published ?? []);
-      setMappingConfig({ projectGroups: res.config.projectGroups ?? [], orgMappings: res.config.orgMappings ?? [] });
+      setMappingConfig({ orgMappings: res.config.orgMappings ?? [] });
       setChartFieldIds(res.config.chartFields.map((c) => c.id));
       setChartFieldNames(Object.fromEntries(res.config.chartFields.map((c) => [c.id, c.name])));
     });
@@ -222,7 +222,6 @@ const App = () => {
       {mappingConfig && (
         <MappingsSection
           call={call}
-          initialGroups={mappingConfig.projectGroups}
           initialMappings={mappingConfig.orgMappings}
           orgNames={orgNames}
           needOrgs={() => setWantOrgs(true)}

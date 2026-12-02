@@ -146,15 +146,6 @@ button.danger { background: var(--ds-background-danger-bold, #c9372c); color: va
 .danger-text { color: var(--ds-text-danger, #ae2e24) !important; }
 .sticky-actions { position: sticky; bottom: 0; background: var(--surface); padding: 8px 0; border-top: 1px solid var(--border); }
 
-/* Help center "Reporting" panel: use the full width the frame gets. */
 html, body, #root { width: 100%; box-sizing: border-box; }
-.reporting { width: 100%; }
-.reporting-head { all: unset; cursor: pointer; display: flex; align-items: baseline; gap: 6px; width: 100%; box-sizing: border-box;
-  padding: 10px 12px; font-size: 16px; font-weight: 600; color: var(--text); border: 1px solid var(--border); border-radius: 4px; }
-.reporting-head:hover { background: var(--ds-background-neutral-subtle-hovered, #f1f2f4); }
-.reporting-head:focus-visible { outline: 2px solid var(--ds-border-focused, #388bff); }
-.reporting-head .hint { font-size: 13px; font-weight: 400; margin: 0; }
-.reporting.open .reporting-head { margin-bottom: 12px; }
-.chev { width: 12px; display: inline-block; }
 .filterbar { margin-bottom: 4px; }
 .inline-form { margin: 0 0 12px; }

@@ -67,20 +67,22 @@ export function splitCustomerJql(input) {
 /**
  * Visibility rules of a scope. A scope is either the classic { projectKeys, levelNames } or
  * { rules: [{ projectKeys, levelNames }] } where levelNames === null means "any security level"
- * (an admin mapping without the level rule). Rules without projects (or with an empty level list)
- * grant nothing and are dropped.
+ * and allowNoLevel === true additionally allows tickets without a security level (a dedicated user's
+ * grant). Rules without projects, or with neither levels nor allowNoLevel, grant nothing and are dropped.
  */
 export function scopeRules(scope) {
   const rules = Array.isArray(scope?.rules)
     ? scope.rules
     : [{ projectKeys: scope?.projectKeys ?? [], levelNames: scope?.levelNames ?? [] }];
-  return rules.filter((r) => r?.projectKeys?.length && (r.levelNames === null || r.levelNames?.length));
+  return rules.filter((r) => r?.projectKeys?.length && (r.levelNames === null || r.levelNames?.length || r.allowNoLevel === true));
 }
 
 function ruleClause(rule) {
   const project = `project in (${rule.projectKeys.map(quoteJql).join(', ')})`;
   if (rule.levelNames === null) return project;
-  return `${project} AND level in (${rule.levelNames.map(quoteJql).join(', ')})`;
+  const levels = rule.levelNames.length ? `level in (${rule.levelNames.map(quoteJql).join(', ')})` : '';
+  if (rule.allowNoLevel !== true) return `${project} AND ${levels}`;
+  return levels ? `${project} AND (level is EMPTY OR ${levels})` : `${project} AND level is EMPTY`;
 }
 
 /**
@@ -116,6 +118,8 @@ export function isIssueVisible(issue, scope) {
   const project = issue?.fields?.project?.key;
   if (!project) return false;
   return scopeRules(scope).some(
-    (r) => r.projectKeys.includes(project) && (r.levelNames === null || Boolean(level && r.levelNames.includes(level))),
+    (r) =>
+      r.projectKeys.includes(project) &&
+      (r.levelNames === null || (level ? r.levelNames.includes(level) : r.allowNoLevel === true)),
   );
 }
