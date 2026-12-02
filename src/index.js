@@ -25,6 +25,21 @@ import {
   requiredFields,
   STANDARD_FIELDS,
 } from './lib/charts.js';
+import { buildScopeRules, MappingInputError, normaliseOrgMappings, normaliseProjectGroups, scopeProjectKeys } from './lib/mapping.js';
+import {
+  availableColumns,
+  adfToText,
+  cellValue,
+  customCell,
+  DashboardInputError,
+  linkedIssues,
+  MAX_DASHBOARDS_PER_USER,
+  MAX_SHARED_DASHBOARDS,
+  normaliseDashboard,
+  normaliseTable,
+  orderByFor,
+  tableFields,
+} from './lib/dashboards.js';
 import {
   authorOrgsOf,
   canManagePublished,
@@ -292,7 +307,7 @@ const resolver = new Resolver();
 
 /**
  * Visibility scope of the caller: allowed projects + security levels named like their organizations.
- * Returns { projectKeys, levelNames } or { info } when nothing can be visible.
+ * Returns { rules } (see lib/mapping.js buildScopeRules); rules may be empty (= nothing visible).
  */
 /**
  * Organizations a request runs with: the caller's own, or, for authors (e.g. SG) using view-as,
@@ -311,14 +326,21 @@ async function resolveOrgs(accountId, viewAs, what) {
 
 async function getScope(accountId, viewAs, what = 'search') {
   if (!accountId) throw new UserFacingError('Please log in to search.');
-  const { projectKeys } = await getConfig();
-  if (!projectKeys.length) {
+  const config = await getConfig();
+  const { projectKeys = [], orgMappings = [], projectGroups = [] } = config;
+  if (!projectKeys.length && !orgMappings.length) {
     throw new UserFacingError('Search is not configured yet. Please contact your administrator.');
   }
   const [{ orgs }, allLevels] = await Promise.all([resolveOrgs(accountId, viewAs, what), getAllSecurityLevelNames()]);
-  const levelNames = matchingLevelNames(orgs, allLevels);
-  console.info(`scope: ${orgs.length} org(s), ${levelNames.length} matching security level(s)`);
-  return { projectKeys, levelNames };
+  const rules = buildScopeRules({
+    orgs,
+    baseProjectKeys: projectKeys,
+    allLevelNames: allLevels,
+    mappings: orgMappings,
+    groups: projectGroups,
+  });
+  console.info(`scope: ${orgs.length} org(s), ${rules.length} rule(s), ${scopeProjectKeys(rules).length} project(s)`);
+  return { rules };
 }
 
 /** One page of a JQL search run as the app. Jira 400s become user-facing errors. */
@@ -411,7 +433,9 @@ const handle = (what, fn) => async (req) => {
       e instanceof JqlRejectedError ||
       e instanceof FilterInputError ||
       e instanceof GadgetInputError ||
-      e instanceof PublishInputError
+      e instanceof PublishInputError ||
+      e instanceof MappingInputError ||
+      e instanceof DashboardInputError
     ) {
       return { error: e.message };
     }
@@ -766,6 +790,8 @@ resolver.define(
         projectKeys: config.projectKeys,
         chartFields: config.chartFields ?? [],
         authorOrgs: authorOrgsOf(config),
+        projectGroups: config.projectGroups ?? [],
+        orgMappings: config.orgMappings ?? [],
       },
       published: (published ?? []).map((p) => ({
         id: p.id,
@@ -882,6 +908,496 @@ resolver.define(
     await kvs.set(PUBLISHED_KEY, next);
     console.info(`AUDIT unpublish: admin ${req.context.accountId} deleted published filter ${req.payload.id}`);
     return { published: next.map(({ id, name, jql, targets, ownerName, updated }) => ({ id, name, jql, targets, ownerName, updated })) };
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Dashboards (Custom UI "Dashboards" view)
+//   user-dashboards:<accountId>    -> [{ id, name, gadgets, sharedOrgs, updated }]
+//   org-dashboards:<sha256(org)>   -> [{ id, name, gadgets, ownerAccountId, ownerName }]  (share index)
+//   published-dashboards           -> [{ id, name, gadgets, targets, ownerAccountId, ownerName, publisherOrg, updated }]
+//   preset-dashboards              -> [{ id, name, gadgets, orgs, ownerName, updated }]   (Jira admins; orgs empty = everyone)
+// A dashboard stores only names, JQL copies and display settings. Every gadget runs with the
+// viewer's own scope (tableData / chartData / issueDetail), so sharing never widens access.
+// ---------------------------------------------------------------------------
+
+const userDashKey = (accountId) => `user-dashboards:${accountId}`;
+const orgDashKey = (orgName) => `org-dashboards:${createHash('sha256').update(orgName).digest('hex')}`;
+const PUBLISHED_DASH_KEY = 'published-dashboards';
+const PRESET_DASH_KEY = 'preset-dashboards';
+const DASH_SHARE_MODES = ['private', 'org', 'publish', 'preset'];
+const ISSUE_KEY = /^[A-Z][A-Z0-9_]+-\d+$/;
+
+/** Jira admin check usable from portal modules (licensed admins only; customers get false). */
+function isJiraAdminUser(accountId) {
+  return cached(`isAdmin:${accountId}`, async () => {
+    try {
+      const res = await api.asUser().requestJira(route`/rest/api/3/mypermissions?permissions=ADMINISTER`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) return false;
+      return Boolean((await res.json()).permissions?.ADMINISTER?.havePermission);
+    } catch {
+      return false;
+    }
+  });
+}
+
+async function dashboardInputContext() {
+  const ctx = await getChartContext();
+  return { ctx, chartFieldIds: allowedFieldIds(ctx) };
+}
+
+async function updateIndex(keyFn, orgNames, id, entry) {
+  for (const org of orgNames) {
+    const key = keyFn(org);
+    const bucket = ((await kvs.get(key)) ?? []).filter((d) => d.id !== id);
+    if (entry) bucket.push(entry);
+    if (bucket.length) await kvs.set(key, bucket);
+    else await kvs.delete(key);
+  }
+}
+
+/** Find a dashboard the caller may change; returns { where, item } or null. */
+async function findOwnedDashboard(accountId, id, isAdmin) {
+  const mine = (await kvs.get(userDashKey(accountId))) ?? [];
+  const own = mine.find((d) => d.id === id);
+  if (own) return { where: 'mine', item: own };
+  const published = (await kvs.get(PUBLISHED_DASH_KEY)) ?? [];
+  const pub = published.find((d) => d.id === id);
+  if (pub) {
+    if (!canManagePublished(pub, accountId) && !isAdmin) {
+      throw new UserFacingError('Only the person who published this dashboard (or a Jira admin) can change it.');
+    }
+    return { where: 'published', item: pub };
+  }
+  const presets = (await kvs.get(PRESET_DASH_KEY)) ?? [];
+  const preset = presets.find((d) => d.id === id);
+  if (preset) {
+    if (!isAdmin) throw new UserFacingError('Only Jira admins can change recommended dashboards.');
+    return { where: 'preset', item: preset };
+  }
+  return null;
+}
+
+async function detachDashboard(accountId, found) {
+  const { where, item } = found;
+  if (where === 'mine') {
+    const key = userDashKey(accountId);
+    await kvs.set(key, ((await kvs.get(key)) ?? []).filter((d) => d.id !== item.id));
+    await updateIndex(orgDashKey, item.sharedOrgs ?? [], item.id, null);
+  } else if (where === 'published') {
+    await kvs.set(PUBLISHED_DASH_KEY, ((await kvs.get(PUBLISHED_DASH_KEY)) ?? []).filter((d) => d.id !== item.id));
+  } else {
+    await kvs.set(PRESET_DASH_KEY, ((await kvs.get(PRESET_DASH_KEY)) ?? []).filter((d) => d.id !== item.id));
+  }
+}
+
+/** Columns and chart fields the viewer can choose, plus their roles. */
+resolver.define(
+  'dashboardContext',
+  handle('Loading dashboards', async (req) => {
+    const accountId = requireCustomer(req);
+    const [{ ctx, chartFieldIds }, { isAuthor: author }, isAdmin] = await Promise.all([
+      dashboardInputContext(),
+      resolveOrgs(accountId, null, 'dashboard context'),
+      isJiraAdminUser(accountId),
+    ]);
+    return {
+      isAuthor: author,
+      isAdmin,
+      columns: availableColumns(ctx),
+      chartFields: chartFieldIds
+        .filter((id) => id !== 'requestType' || ctx.requestTypeField)
+        .map((id) => ({ id, label: STANDARD_FIELDS[id]?.label ?? ctx.customFields.find((c) => c.id === id)?.name ?? id })),
+    };
+  }),
+);
+
+/** Jira admins in the portal: organization names for "Recommended for" (non-author admins). */
+resolver.define(
+  'listOrganizationsForAdmin',
+  handle('Loading organizations', async (req) => {
+    const accountId = requireCustomer(req);
+    if (!(await isJiraAdminUser(accountId))) throw new UserFacingError('Only Jira admins can do this.');
+    return { orgNames: [...(await getAllOrgNames())].sort((a, b) => a.localeCompare(b)) };
+  }),
+);
+
+/** Dashboards for the caller (or, with view-as, exactly those the chosen organization gets). */
+resolver.define(
+  'listDashboards',
+  handle('Loading dashboards', async (req) => {
+    const accountId = requireCustomer(req);
+    const [{ orgs, isAuthor: author, viewingAs }, isAdmin, config] = await Promise.all([
+      resolveOrgs(accountId, req.payload?.viewAs, 'list dashboards'),
+      isJiraAdminUser(accountId),
+      getConfig(),
+    ]);
+    const authorOrgs = authorOrgsOf(config);
+    const [presets, mine, published, ...buckets] = await Promise.all([
+      kvs.get(PRESET_DASH_KEY),
+      kvs.get(userDashKey(accountId)),
+      kvs.get(PUBLISHED_DASH_KEY),
+      ...orgs.map((o) => kvs.get(orgDashKey(o))),
+    ]);
+    const pick = (d, kind, extra = {}) => ({ id: d.id, kind, name: d.name, gadgets: d.gadgets ?? [], ...extra });
+    return {
+      isAuthor: author,
+      isAdmin,
+      viewingAs,
+      presets: (presets ?? [])
+        .filter((p) => viewingAs || !isAdmin ? isPresetVisible(p, orgs) : true)
+        .map((p) => pick(p, 'preset', { orgs: isAdmin ? p.orgs : undefined, canEdit: isAdmin })),
+      mine: (mine ?? []).map((d) => pick(d, 'mine', { shared: (d.sharedOrgs ?? []).length > 0, canEdit: true })),
+      shared: mergeSharedFilters(buckets, accountId).map((d) => pick(d, 'shared', { ownerName: d.ownerName })),
+      published: publishedFor(published, orgs)
+        .filter((p) => viewingAs || p.ownerAccountId !== accountId)
+        .map((p) =>
+          pick(p, 'published', {
+            ownerName: p.ownerName,
+            publisher: p.publisherOrg ?? authorOrgs[0] ?? '',
+            canEdit: isAdmin,
+          }),
+        ),
+      publishedByMe: author
+        ? (published ?? [])
+            .filter((p) => p.ownerAccountId === accountId)
+            .map((p) => pick(p, 'pubMine', { targets: p.targets, canEdit: true }))
+        : [],
+    };
+  }),
+);
+
+/**
+ * Create or update a dashboard.
+ * shareMode: 'private' | 'org' (my organizations) | 'publish' (authors: to `targets`) | 'preset' (Jira admins: `orgs`, empty = everyone)
+ */
+resolver.define(
+  'saveDashboard',
+  handle('Saving the dashboard', async (req) => {
+    const accountId = requireCustomer(req);
+    const payload = req.payload ?? {};
+    const mode = DASH_SHARE_MODES.includes(payload.shareMode) ? payload.shareMode : 'private';
+    const { ctx, chartFieldIds } = await dashboardInputContext();
+    const { name, gadgets } = normaliseDashboard(payload, ctx, chartFieldIds);
+    const [{ callerOrgNames, isAuthor: author }, isAdmin, config] = await Promise.all([
+      resolveOrgs(accountId, null, 'save dashboard'),
+      isJiraAdminUser(accountId),
+      getConfig(),
+    ]);
+    let targets = [];
+    let presetOrgs = [];
+    if (mode === 'publish') {
+      if (!author) throw new UserFacingError('Only members of an author organization can publish to other organizations.');
+      targets = normaliseTargets(payload.targets, await getAllOrgNames());
+    }
+    if (mode === 'preset') {
+      if (!isAdmin) throw new UserFacingError('Only Jira admins can create recommended dashboards.');
+      const all = new Set(await getAllOrgNames());
+      presetOrgs = [...new Set((Array.isArray(payload.orgs) ? payload.orgs : []).filter((o) => all.has(o)))];
+    }
+    const found = payload.id ? await findOwnedDashboard(accountId, payload.id, isAdmin) : null;
+    if (payload.id && !found) throw new UserFacingError('This dashboard no longer exists.');
+
+    const mine = (await kvs.get(userDashKey(accountId))) ?? [];
+    if ((mode === 'private' || mode === 'org') && found?.where !== 'mine' && mine.length >= MAX_DASHBOARDS_PER_USER) {
+      throw new UserFacingError(`You can save at most ${MAX_DASHBOARDS_PER_USER} dashboards.`);
+    }
+    if (mode === 'publish' || mode === 'preset') {
+      const list = (await kvs.get(mode === 'publish' ? PUBLISHED_DASH_KEY : PRESET_DASH_KEY)) ?? [];
+      if (!list.some((d) => d.id === payload.id) && list.length >= MAX_SHARED_DASHBOARDS) {
+        throw new UserFacingError(`At most ${MAX_SHARED_DASHBOARDS} dashboards of this kind on this site.`);
+      }
+    }
+
+    const id = found?.item.id ?? randomUUID();
+    if (found) await detachDashboard(accountId, found);
+    const updated = new Date().toISOString();
+    const ownerName = mode === 'private' ? '' : await getDisplayName(accountId);
+
+    if (mode === 'publish') {
+      // Keep the original publisher when an admin edits someone else's publication.
+      const prev = found?.where === 'published' ? found.item : null;
+      const entry = {
+        id,
+        name,
+        gadgets,
+        targets,
+        ownerAccountId: prev?.ownerAccountId ?? accountId,
+        ownerName: prev?.ownerName ?? ownerName,
+        publisherOrg: prev?.publisherOrg ?? callerOrgNames.find((o) => authorOrgsOf(config).includes(o)),
+        updated,
+      };
+      await kvs.set(PUBLISHED_DASH_KEY, [...((await kvs.get(PUBLISHED_DASH_KEY)) ?? []), entry]);
+      console.info(`AUDIT publish: account ${accountId} published dashboard ${id} to ${targets.length} org(s)`);
+      return { dashboard: { id, kind: 'pubMine', name, gadgets, targets, canEdit: true } };
+    }
+    if (mode === 'preset') {
+      const entry = { id, name, gadgets, orgs: presetOrgs, ownerName, updated };
+      await kvs.set(PRESET_DASH_KEY, [...((await kvs.get(PRESET_DASH_KEY)) ?? []), entry]);
+      console.info(`AUDIT preset: admin ${accountId} saved recommended dashboard ${id} for ${presetOrgs.length || 'all'} org(s)`);
+      return { dashboard: { id, kind: 'preset', name, gadgets, orgs: presetOrgs, canEdit: true } };
+    }
+    const sharedOrgs = mode === 'org' ? callerOrgNames : [];
+    const key = userDashKey(accountId);
+    await kvs.set(key, [...((await kvs.get(key)) ?? []), { id, name, gadgets, sharedOrgs, updated }]);
+    if (sharedOrgs.length) {
+      await updateIndex(orgDashKey, sharedOrgs, id, { id, name, gadgets, ownerAccountId: accountId, ownerName });
+    }
+    return { dashboard: { id, kind: 'mine', name, gadgets, shared: sharedOrgs.length > 0, canEdit: true } };
+  }),
+);
+
+resolver.define(
+  'deleteDashboard',
+  handle('Deleting the dashboard', async (req) => {
+    const accountId = requireCustomer(req);
+    const found = await findOwnedDashboard(accountId, req.payload?.id, await isJiraAdminUser(accountId));
+    if (!found) throw new UserFacingError('This dashboard no longer exists.');
+    await detachDashboard(accountId, found);
+    if (found.where !== 'mine') console.info(`AUDIT delete: account ${accountId} deleted ${found.where} dashboard ${found.item.id}`);
+    return { ok: true };
+  }),
+);
+
+// --- Gadget data -----------------------------------------------------------
+
+const names = (arr) => (arr ?? []).map((x) => x?.name).filter(Boolean);
+
+/** Which of `keys` the viewer may see (one restricted search; on any error: none). */
+async function visibleKeys(keys, scope) {
+  const clean = [...new Set(keys.filter((k) => ISSUE_KEY.test(k)))].slice(0, 100);
+  if (!clean.length) return new Set();
+  const finalJql = buildRestrictedJql({ customerJql: `key in (${clean.join(', ')})`, ...scope });
+  if (!finalJql) return new Set();
+  try {
+    const page = await searchPage(finalJql, ['security', 'project'], 100);
+    return new Set((page.issues ?? []).filter((i) => isIssueVisible(i, scope)).map((i) => i.key));
+  } catch (e) {
+    console.warn('link visibility check failed; hiding links', e?.message);
+    return new Set();
+  }
+}
+
+/**
+ * Where a key opens: the portal for tickets of the admin-selected service projects (customers have
+ * portal access there), otherwise the app's read-only detail view (mapped projects such as SGSTLG).
+ */
+async function linkTargets() {
+  const [desks, baseUrl, config] = await Promise.all([getServiceDesks(), getBaseUrl(), getConfig()]);
+  const deskByProject = new Map(desks.map((d) => [d.projectKey, d.id]));
+  const portalProjects = new Set(config.projectKeys ?? []);
+  return (key) => {
+    const project = key.split('-')[0];
+    const desk = portalProjects.has(project) && deskByProject.get(project);
+    return desk ? { url: `${baseUrl}/servicedesk/customer/portal/${desk}/${key}` } : { detail: true };
+  };
+}
+
+async function iconsFor(issues) {
+  const typeIcons = new Map();
+  for (const i of issues) {
+    const t = i.fields?.issuetype;
+    if (t?.id && t.iconUrl && !typeIcons.has(t.id)) typeIcons.set(t.id, t.iconUrl);
+  }
+  return Object.fromEntries(await Promise.all([...typeIcons].map(async ([id, url]) => [id, await getIconDataUri(url)])));
+}
+
+async function approximateCount(finalJql) {
+  try {
+    const res = await api.asApp().requestJira(route`/rest/api/3/search/approximate-count`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jql: finalJql.slice(0, finalJql.lastIndexOf(' ORDER BY ')) }),
+    });
+    return (await readJson(res, 'Count')).count ?? null;
+  } catch (e) {
+    console.warn('approximate count failed', e.message);
+    return null;
+  }
+}
+
+/** One page of a "Filter results" table gadget, in the viewer's scope. */
+resolver.define(
+  'tableData',
+  handle('Loading the table', async (req) => {
+    const p = req.payload ?? {};
+    const ctx = await getChartContext();
+    const table = normaliseTable({ columns: p.columns, sort: p.sort, pageSize: p.pageSize }, ctx);
+    const scope = await getScope(req.context.accountId, p.viewAs, 'table');
+    const finalJql = buildRestrictedJql({ customerJql: p.jql ?? '', ...scope, orderBy: orderByFor(table.sort, ctx) });
+    const columnsMeta = availableColumns(ctx).filter((c) => table.columns.includes(c.id));
+    const columns = table.columns.map((id) => columnsMeta.find((c) => c.id === id));
+    if (!finalJql) return { columns, rows: [], total: 0, nextPageToken: null, info: 'Your organization has no tickets available here.' };
+
+    const token = typeof p.pageToken === 'string' && p.pageToken.length < 2000 ? p.pageToken : undefined;
+    const [page, total] = await Promise.all([
+      searchPage(finalJql, tableFields(table.columns, ctx), table.pageSize, token),
+      token ? Promise.resolve(null) : approximateCount(finalJql),
+    ]);
+    const issues = (page.issues ?? []).filter((i) => isIssueVisible(i, scope));
+    const wantLinks = table.columns.includes('links');
+    const linked = wantLinks ? issues.flatMap(linkedIssues) : [];
+    const [visible, target, icons] = await Promise.all([
+      wantLinks ? visibleKeys(linked.map((l) => l.key), scope) : new Set(),
+      linkTargets(),
+      table.columns.includes('type') ? iconsFor(issues) : {},
+    ]);
+
+    const rows = issues.map((i) => {
+      const cells = Object.fromEntries(table.columns.map((c) => [c, cellValue(c, i, ctx)]));
+      if (wantLinks) {
+        cells.links = linkedIssues(i)
+          .filter((l) => visible.has(l.key))
+          .map((l) => ({ ...l, ...target(l.key) }));
+      }
+      return { key: i.key, ...target(i.key), cells };
+    });
+    return {
+      columns,
+      rows,
+      icons,
+      total,
+      nextPageToken: page.isLast ? null : page.nextPageToken ?? null,
+      refreshed: new Date().toISOString(),
+    };
+  }),
+);
+
+/** Read-only ticket view for keys that have no portal page (e.g. mapped Jira Software projects). */
+resolver.define(
+  'issueDetail',
+  handle('Loading the ticket', async (req) => {
+    const key = String(req.payload?.key ?? '');
+    if (!ISSUE_KEY.test(key)) throw new UserFacingError('Invalid ticket key.');
+    const ctx = await getChartContext();
+    const scope = await getScope(req.context.accountId, req.payload?.viewAs, 'ticket detail');
+    const finalJql = buildRestrictedJql({ customerJql: `key = ${key}`, ...scope });
+    const notFound = new UserFacingError('This ticket does not exist or you are not allowed to see it.');
+    if (!finalJql) throw notFound;
+    const fields = [
+      'summary', 'status', 'issuetype', 'priority', 'created', 'updated', 'resolutiondate', 'duedate', 'assignee',
+      'reporter', 'fixVersions', 'components', 'labels', 'description', 'issuelinks', 'project', 'security', 'resolution',
+      ...ctx.customFields.map((c) => c.id),
+      ...(ctx.requestTypeField ? [ctx.requestTypeField] : []),
+    ];
+    let page;
+    try {
+      page = await searchPage(finalJql, fields, 1);
+    } catch (e) {
+      if (e instanceof UserFacingError) throw notFound; // e.g. key does not exist
+      throw e;
+    }
+    const issue = (page.issues ?? []).find((i) => i.key === key && isIssueVisible(i, scope));
+    if (!issue) throw notFound;
+    const f = issue.fields;
+    const links = linkedIssues(issue);
+    const [visible, target, icons] = await Promise.all([visibleKeys(links.map((l) => l.key), scope), linkTargets(), iconsFor([issue])]);
+    return {
+      key,
+      ...target(key),
+      summary: f.summary ?? '',
+      type: { name: f.issuetype?.name ?? '', id: f.issuetype?.id ?? null },
+      icons,
+      status: { name: f.status?.name ?? '', category: f.status?.statusCategory?.key ?? '' },
+      project: f.project?.name ?? '',
+      fields: [
+        ['Priority', f.priority?.name],
+        ['Request type', ctx.requestTypeField ? f[ctx.requestTypeField]?.requestType?.name : ''],
+        ['Assignee', f.assignee?.displayName ?? 'Unassigned'],
+        ['Reporter', f.reporter?.displayName],
+        ['Created', f.created, 'date'],
+        ['Updated', f.updated, 'date'],
+        ['Resolved', f.resolutiondate, 'date'],
+        ['Resolution', f.resolution?.name],
+        ['Due', f.duedate, 'date'],
+        ['Fix versions', names(f.fixVersions).join(', ')],
+        ['Components', names(f.components).join(', ')],
+        ['Labels', (f.labels ?? []).join(', ')],
+        ...ctx.customFields.map((c) => [c.name, customCell(f[c.id])]),
+      ]
+        .filter(([, v]) => v)
+        .map(([label, value, kind]) => ({ label, value, kind })),
+      description: f.description ? adfToText(f.description).trim().slice(0, 20000) : '',
+      links: links.filter((l) => visible.has(l.key)).map((l) => ({ ...l, ...target(l.key) })),
+    };
+  }),
+);
+
+// --- Admin: mappings, project groups, shared dashboards ---------------------
+
+/** All Jira projects (admin: targets for organization mappings). */
+function getAllProjects() {
+  return cached('allProjects', async () => {
+    const out = [];
+    for (let startAt = 0; ; startAt += 50) {
+      const res = await api.asApp().requestJira(route`/rest/api/3/project/search?startAt=${startAt}&maxResults=50&orderBy=key`, {
+        headers: { Accept: 'application/json' },
+      });
+      const page = await readJson(res, 'List projects');
+      out.push(...page.values.map((p) => ({ key: p.key, name: p.name, type: p.projectTypeKey })));
+      if (page.isLast || page.values.length === 0) return out;
+    }
+  });
+}
+
+resolver.define(
+  'listProjects',
+  handle('Loading projects', async (req) => {
+    await assertJiraAdmin(req);
+    return { projects: await getAllProjects() };
+  }),
+);
+
+/** Admin: save project groups + organization mappings. */
+resolver.define(
+  'saveMappings',
+  handle('Saving the mappings', async (req) => {
+    await assertJiraAdmin(req);
+    const payload = req.payload ?? {};
+    cache.delete('allProjects');
+    const [projects, orgNames] = await Promise.all([getAllProjects(), getAllOrgNames()]);
+    const knownProjectKeys = projects.map((p) => p.key);
+    const projectGroups = normaliseProjectGroups(payload.projectGroups, knownProjectKeys).map((g) => ({ ...g, id: g.id ?? randomUUID() }));
+    const orgMappings = normaliseOrgMappings(payload.orgMappings, {
+      knownOrgNames: orgNames,
+      knownProjectKeys,
+      groupIds: projectGroups.map((g) => g.id),
+    }).map((m) => ({ ...m, id: m.id ?? randomUUID() }));
+    await kvs.set(CONFIG_KEY, { ...(await getConfig()), projectGroups, orgMappings });
+    const wholeProject = orgMappings.filter((m) => !m.requireLevel).map((m) => m.org);
+    console.info(
+      `AUDIT mappings: admin ${req.context.accountId} saved ${projectGroups.length} group(s), ${orgMappings.length} mapping(s)` +
+        (wholeProject.length ? `; whole-project access for ${[...new Set(wholeProject)].join(', ')}` : ''),
+    );
+    return { projectGroups, orgMappings };
+  }),
+);
+
+/** Admin: published + recommended dashboards (for the overview and deleting). */
+resolver.define(
+  'adminListDashboards',
+  handle('Loading dashboards', async (req) => {
+    await assertJiraAdmin(req);
+    const [published, presets] = await Promise.all([kvs.get(PUBLISHED_DASH_KEY), kvs.get(PRESET_DASH_KEY)]);
+    const brief = (d) => ({ id: d.id, name: d.name, gadgets: (d.gadgets ?? []).length, targets: d.targets, orgs: d.orgs, ownerName: d.ownerName, updated: d.updated });
+    return { published: (published ?? []).map(brief), presets: (presets ?? []).map(brief) };
+  }),
+);
+
+resolver.define(
+  'adminDeleteDashboard',
+  handle('Deleting the dashboard', async (req) => {
+    await assertJiraAdmin(req);
+    const { id, kind } = req.payload ?? {};
+    const key = kind === 'preset' ? PRESET_DASH_KEY : PUBLISHED_DASH_KEY;
+    const list = (await kvs.get(key)) ?? [];
+    const next = list.filter((d) => d.id !== id);
+    if (next.length === list.length) throw new UserFacingError('This dashboard no longer exists.');
+    await kvs.set(key, next);
+    console.info(`AUDIT delete: admin ${req.context.accountId} deleted ${kind === 'preset' ? 'recommended' : 'published'} dashboard ${id}`);
+    return { ok: true };
   }),
 );
 

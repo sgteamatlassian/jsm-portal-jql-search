@@ -1,31 +1,16 @@
 modules:
-  # Compact search panel on the help center home page
+  # "Reporting" on the help center home page (Custom UI, static/dashboard): dashboards with
+  # "Filter results" tables and charts, quick search and saved filters. Collapsed until opened.
+  # Built with `npm run build:ui` before `forge deploy`.
   jiraServiceManagement:portalHeader:
     - key: jql-portal-header
-      resource: portal-ui
-      render: native
+      resource: dashboard-ui
       resolver:
         function: resolver
       pages:
         - help_center
-      viewportSize: large
       unlicensedAccess:
         # portal-only customers / users without a Jira license
-        - customer
-        - unlicensed
-
-  # "Reporting" modal from the portal user menu (search + charts)
-  jiraServiceManagement:portalUserMenuAction:
-    - key: jql-portal-menu
-      title: Reporting
-      resource: portal-ui
-      render: native
-      resolver:
-        function: resolver
-      # xlarge is the widest size that works here. Custom {width,...} passes the schema, but on the
-      # sandbox it either hid the menu item (95vw + height) or was ignored and broke invoke() (1600px).
-      viewportSize: xlarge
-      unlicensedAccess:
         - customer
         - unlicensed
 
@@ -43,10 +28,10 @@ modules:
       handler: index.handler
 
 resources:
-  - key: portal-ui
-    path: src/frontend/portal.jsx
   - key: admin-ui
     path: src/frontend/admin.jsx
+  - key: dashboard-ui
+    path: static/dashboard/build
 
 permissions:
   scopes:

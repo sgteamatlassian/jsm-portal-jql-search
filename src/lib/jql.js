@@ -65,19 +65,40 @@ export function splitCustomerJql(input) {
 }
 
 /**
- * Build the JQL that is actually executed:
- *   project in (...) AND level in (...) AND (<customer where>) ORDER BY ...
- * Returns null when the customer can see nothing (no projects / no levels).
+ * Visibility rules of a scope. A scope is either the classic { projectKeys, levelNames } or
+ * { rules: [{ projectKeys, levelNames }] } where levelNames === null means "any security level"
+ * (an admin mapping without the level rule). Rules without projects (or with an empty level list)
+ * grant nothing and are dropped.
  */
-export function buildRestrictedJql({ customerJql, projectKeys, levelNames }) {
-  if (!projectKeys?.length || !levelNames?.length) return null;
+export function scopeRules(scope) {
+  const rules = Array.isArray(scope?.rules)
+    ? scope.rules
+    : [{ projectKeys: scope?.projectKeys ?? [], levelNames: scope?.levelNames ?? [] }];
+  return rules.filter((r) => r?.projectKeys?.length && (r.levelNames === null || r.levelNames?.length));
+}
+
+function ruleClause(rule) {
+  const project = `project in (${rule.projectKeys.map(quoteJql).join(', ')})`;
+  if (rule.levelNames === null) return project;
+  return `${project} AND level in (${rule.levelNames.map(quoteJql).join(', ')})`;
+}
+
+/**
+ * Build the JQL that is actually executed:
+ *   <scope> AND (<customer where>) ORDER BY ...
+ * with <scope> = project in (...) AND level in (...)            (one rule)
+ *             or ((project in (...) AND level in (...)) OR (project in (...)))   (several rules)
+ * `orderBy` (server-built, from a whitelist) overrides the customer's ORDER BY.
+ * Returns null when the customer can see nothing.
+ */
+export function buildRestrictedJql({ customerJql, orderBy: orderOverride, ...scope }) {
+  const rules = scopeRules(scope);
+  if (!rules.length) return null;
   const { where, orderBy } = splitCustomerJql(customerJql);
-  const parts = [
-    `project in (${projectKeys.map(quoteJql).join(', ')})`,
-    `level in (${levelNames.map(quoteJql).join(', ')})`,
-  ];
+  const scopePart = rules.length === 1 ? ruleClause(rules[0]) : `(${rules.map((r) => `(${ruleClause(r)})`).join(' OR ')})`;
+  const parts = [scopePart];
   if (where) parts.push(`(${where})`);
-  return `${parts.join(' AND ')} ORDER BY ${orderBy || DEFAULT_ORDER_BY}`;
+  return `${parts.join(' AND ')} ORDER BY ${orderOverride || orderBy || DEFAULT_ORDER_BY}`;
 }
 
 /**
@@ -89,9 +110,12 @@ export function matchingLevelNames(orgNames, levelNames) {
   return [...new Set(levelNames)].filter((name) => orgs.has(name));
 }
 
-/** Defence in depth: re-check each returned issue against the same rule. */
-export function isIssueVisible(issue, { projectKeys, levelNames }) {
+/** Defence in depth: re-check each returned issue against the same rules. */
+export function isIssueVisible(issue, scope) {
   const level = issue?.fields?.security?.name;
   const project = issue?.fields?.project?.key;
-  return Boolean(level && project && levelNames.includes(level) && projectKeys.includes(project));
+  if (!project) return false;
+  return scopeRules(scope).some(
+    (r) => r.projectKeys.includes(project) && (r.levelNames === null || Boolean(level && r.levelNames.includes(level))),
+  );
 }

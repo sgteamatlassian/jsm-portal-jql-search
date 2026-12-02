@@ -1,0 +1,354 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { view } from '@forge/bridge';
+import { call, typeLabel } from './api';
+import { Chart } from './charts';
+import { DetailView } from './detail';
+import { DashboardEditor, DEFAULT_COLUMNS } from './editor';
+import { TableGadget } from './table';
+import { FilterBar } from './filters';
+
+// Custom UI "Reporting" panel on the help center (portal header).
+// Everything is a dashboard: "Quick search" is a built-in one-table dashboard with saved filters.
+// Dashboards hold gadgets with their own JQL copies; every gadget runs with the viewer's own scope
+// on the server (tableData / chartData / issueDetail), so a shared dashboard never shows more than
+// the viewer may see.
+
+const QUICK = 'quick';
+const remember = {
+  get: () => {
+    try {
+      return localStorage.getItem('dashboard') || QUICK;
+    } catch {
+      return QUICK;
+    }
+  },
+  set: (v) => {
+    try {
+      localStorage.setItem('dashboard', v);
+    } catch {
+      /* private mode */
+    }
+  },
+};
+
+function ChartGadget({ gadget, viewAs, reloadKey }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const load = async () => {
+    setLoading(true);
+    setError(null);
+    const r = await call('chartData', { jql: gadget.jql, gadgets: [gadget], viewAs: viewAs || undefined });
+    setLoading(false);
+    if (r.error) return setError(r.error);
+    setData(r);
+  };
+  useEffect(() => {
+    load();
+  }, [JSON.stringify(gadget), viewAs, reloadKey]);
+  const g = data?.gadgets?.[0];
+  return (
+    <>
+      <div className="gadget-tools">
+        <button className="subtle" onClick={load} disabled={loading}>
+          {loading ? 'Loading…' : 'Refresh ↻'}
+        </button>
+      </div>
+      <div className="chart-body">
+        {error && <div className="msg error">{error}</div>}
+        {data?.info && <div className="msg info">{data.info}</div>}
+        {g && (
+          <>
+            <div className="chart-sub">{g.title}</div>
+            <Chart data={g} />
+            {g.note && <p className="hint">{g.note}</p>}
+            <p className="hint">
+              {data.capped
+                ? `Based on the first ${data.counted.toLocaleString()} of about ${data.total.toLocaleString()} tickets.`
+                : `Based on ${data.counted.toLocaleString()} ticket${data.counted === 1 ? '' : 's'}.`}
+            </p>
+          </>
+        )}
+        {!g && !error && !data?.info && <p className="hint">Loading…</p>}
+      </div>
+    </>
+  );
+}
+
+function Gadget({ gadget, viewAs, onDetail, reloadKey }) {
+  const title = gadget.title || (gadget.type === 'table' ? 'Filter results' : typeLabel(gadget.type));
+  return (
+    <section className={`gadget ${gadget.width === 'half' ? 'half' : 'full'}`}>
+      <div className="gadget-head">
+        <h2>{gadget.type === 'table' ? `Filter Results: ${title}` : title}</h2>
+      </div>
+      {gadget.type === 'table' ? (
+        <TableGadget gadget={gadget} viewAs={viewAs} onDetail={onDetail} reloadKey={reloadKey} />
+      ) : (
+        <ChartGadget gadget={gadget} viewAs={viewAs} reloadKey={reloadKey} />
+      )}
+    </section>
+  );
+}
+
+const GROUPS = [
+  ['presets', 'Recommended'],
+  ['published', 'From SG'],
+  ['mine', 'My dashboards'],
+  ['publishedByMe', 'Published by me'],
+  ['shared', 'Shared by my organization'],
+];
+
+const allDashboards = (lists) => GROUPS.flatMap(([k]) => lists?.[k] ?? []);
+
+function Reporting() {
+  const [context, setContext] = useState(null);
+  const [lists, setLists] = useState(null);
+  const [filters, setFilters] = useState(null);
+  const [orgNames, setOrgNames] = useState(null);
+  const [viewAs, setViewAs] = useState('');
+  const [selected, setSelected] = useState(remember.get());
+  const [editing, setEditing] = useState(null); // { dashboard | null }
+  const [detailKey, setDetailKey] = useState(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [error, setError] = useState(null);
+  const [quick, setQuick] = useState({ jql: '', gadgets: [] });
+
+  useEffect(() => {
+    call('dashboardContext').then((r) => (r.error ? setError(r.error) : setContext(r)));
+  }, []);
+
+  const loadLists = useCallback(
+    async (as = viewAs) => {
+      const [d, f] = await Promise.all([
+        call('listDashboards', { viewAs: as || undefined }),
+        call('listFilters', { viewAs: as || undefined }),
+      ]);
+      if (d.error) setError(d.error);
+      else setLists(d);
+      if (!f.error) setFilters(f);
+      return d;
+    },
+    [viewAs],
+  );
+  const loadFilters = async () => {
+    const f = await call('listFilters', { viewAs: viewAs || undefined });
+    if (!f.error) setFilters(f);
+  };
+
+  useEffect(() => {
+    loadLists(viewAs);
+  }, [viewAs]);
+
+  const needOrgs = () => {
+    if (orgNames === null && (context?.isAuthor || context?.isAdmin)) {
+      setOrgNames(undefined);
+      call(context.isAuthor ? 'listAuthorOrganizations' : 'listOrganizationsForAdmin').then((r) => setOrgNames(r.orgNames ?? []));
+    }
+  };
+  useEffect(() => {
+    if (context?.isAuthor) needOrgs();
+  }, [context]);
+
+  const choose = (id) => {
+    setSelected(id);
+    remember.set(id);
+  };
+
+  const current = selected === QUICK ? null : allDashboards(lists).find((d) => d.id === selected);
+  // A remembered dashboard that is gone (deleted, or not visible in view-as) falls back to quick search.
+  useEffect(() => {
+    if (lists && selected !== QUICK && !current) setSelected(QUICK);
+  }, [lists, selected, current]);
+
+  const onDetail = (key) => {
+    setDetailKey(key);
+    window.scrollTo?.(0, 0);
+  };
+
+  if (error && !context) return <div className="msg error">{error}</div>;
+  if (!context) return <p className="hint">Loading…</p>;
+
+  if (editing) {
+    return (
+      <DashboardEditor
+        dashboard={editing.dashboard}
+        context={context}
+        filters={filters}
+        orgNames={orgNames}
+        needOrgs={needOrgs}
+        viewAs={viewAs}
+        onCancel={() => setEditing(null)}
+        onSaved={async (d) => {
+          setEditing(null);
+          await loadLists();
+          choose(d.id);
+          setReloadKey((n) => n + 1);
+        }}
+        onDeleted={async () => {
+          setEditing(null);
+          await loadLists();
+          choose(QUICK);
+        }}
+      />
+    );
+  }
+
+  const quickGadget = {
+    id: 'quick',
+    type: 'table',
+    title: quick.jql ? 'Search' : 'All tickets I can see',
+    jql: quick.jql,
+    width: 'full',
+    columns: DEFAULT_COLUMNS,
+    pageSize: 20,
+    sort: null,
+  };
+
+  return (
+    <div>
+      {/* The dashboard stays mounted (hidden) while a ticket is open, so Back returns to the same page and sort. */}
+      {detailKey && <DetailView ticketKey={detailKey} viewAs={viewAs} onClose={() => setDetailKey(null)} onDetail={onDetail} />}
+      <div hidden={!!detailKey}>
+        <div className="toolbar">
+          {context.isAuthor && (
+            <label>
+              View as organization
+              <select value={viewAs} onChange={(e) => setViewAs(e.target.value)}>
+                <option value="">My own access</option>
+                {(orgNames ?? []).map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <label className="grow">
+            Dashboard
+            <select value={current ? current.id : QUICK} onChange={(e) => choose(e.target.value)}>
+              <option value={QUICK}>Quick search</option>
+              {GROUPS.map(([k, label]) =>
+                lists?.[k]?.length ? (
+                  <optgroup key={k} label={label}>
+                    {lists[k].map((d) => (
+                      <option key={`${k}-${d.id}`} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : null,
+              )}
+            </select>
+          </label>
+          {current?.canEdit && !viewAs && <button onClick={() => setEditing({ dashboard: current })}>Edit</button>}
+          {current && !viewAs && (
+            <button
+              onClick={() =>
+                setEditing({ dashboard: { ...current, id: undefined, kind: 'mine', shared: false, name: `${current.name} (copy)`.slice(0, 80) } })
+              }
+            >
+              Copy
+            </button>
+          )}
+          {!viewAs && (
+            <button className="primary" onClick={() => setEditing({ dashboard: null })}>
+              New dashboard
+            </button>
+          )}
+          <button className="subtle" onClick={() => setReloadKey((n) => n + 1)} title="Refresh all gadgets">
+            Refresh all ↻
+          </button>
+        </div>
+        {viewAs && (
+          <div className="msg info">
+            Viewing exactly what members of “{viewAs}” can see. Editing is off while viewing as another organization.
+          </div>
+        )}
+        {error && <div className="msg error">{error}</div>}
+
+        {!current && (
+          <FilterBar
+            key={viewAs}
+            filters={filters}
+            isAuthor={context.isAuthor}
+            orgNames={orgNames}
+            needOrgs={needOrgs}
+            viewAs={viewAs}
+            onRun={(jql, gadgets) => setQuick({ jql, gadgets })}
+            onFiltersChanged={loadFilters}
+          />
+        )}
+
+        {current && (
+          <p className="hint dash-meta">
+            {current.kind === 'published' && `Published by ${current.publisher || 'SG'}${current.ownerName ? ` (${current.ownerName})` : ''} · `}
+            {current.kind === 'shared' && `Shared by ${current.ownerName || 'a colleague'} · `}
+            {current.kind === 'pubMine' && `Published to ${current.targets.join(', ')} · `}
+            {current.kind === 'preset' && `Recommended${current.orgs?.length ? ` for ${current.orgs.join(', ')}` : ''} · `}
+            Every gadget shows only tickets you are allowed to see.
+          </p>
+        )}
+
+        <div className="dashboard">
+          {current ? (
+            current.gadgets.length ? (
+              current.gadgets.map((g) => <Gadget key={g.id} gadget={g} viewAs={viewAs} onDetail={onDetail} reloadKey={reloadKey} />)
+            ) : (
+              <p className="hint">This dashboard has no gadgets yet.</p>
+            )
+          ) : (
+            <>
+              <Gadget gadget={quickGadget} viewAs={viewAs} onDetail={onDetail} reloadKey={reloadKey} />
+              {/* A saved filter's own charts (e.g. admin presets), run on the same JQL. */}
+              {quick.gadgets.map((g, i) => (
+                <Gadget key={`qg${i}`} gadget={{ ...g, id: `qg${i}`, jql: quick.jql, width: 'half' }} viewAs={viewAs} onDetail={onDetail} reloadKey={reloadKey} />
+              ))}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const openState = {
+  get: () => {
+    try {
+      return localStorage.getItem('reporting-open') === '1';
+    } catch {
+      return false;
+    }
+  },
+  set: (v) => {
+    try {
+      localStorage.setItem('reporting-open', v ? '1' : '0');
+    } catch {
+      /* private mode */
+    }
+  },
+};
+
+/** Help center panel: collapsed "Reporting" header; nothing is loaded until it is opened. */
+function App() {
+  const [open, setOpen] = useState(openState.get());
+  useEffect(() => {
+    view.theme?.enable?.().catch(() => {});
+  }, []);
+  const toggle = () => {
+    setOpen(!open);
+    openState.set(!open);
+  };
+  return (
+    <div className={`reporting ${open ? 'open' : ''}`}>
+      <button className="reporting-head" aria-expanded={open} onClick={toggle}>
+        <span className="chev">{open ? '▾' : '▸'}</span> Reporting
+        {!open && <span className="hint"> Search your tickets, saved filters and dashboards</span>}
+      </button>
+      {open && <Reporting />}
+    </div>
+  );
+}
+
+createRoot(document.getElementById('root')).render(<App />);

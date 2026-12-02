@@ -16,6 +16,7 @@ import ForgeReconciler, {
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import { describeGadget, GadgetListEditor } from './gadgets';
+import { DashboardsSection, MappingsSection } from './admin-mappings';
 
 const call = (fn, payload) =>
   invoke(fn, payload).catch(() => ({ error: 'Something went wrong. Please try again.' }));
@@ -40,6 +41,7 @@ const App = () => {
   const [chartFieldIds, setChartFieldIds] = useState([]);
   const [chartFieldNames, setChartFieldNames] = useState({}); // id -> name (from saved config)
   const [customFields, setCustomFields] = useState(null); // loaded on demand
+  const [mappingConfig, setMappingConfig] = useState(null); // { projectGroups, orgMappings }
 
   useEffect(() => {
     call('getAdminConfig').then((res) => {
@@ -50,6 +52,7 @@ const App = () => {
       setStandardFields(res.standardFields);
       setAuthorOrgs(res.config.authorOrgs ?? []);
       setPublished(res.published ?? []);
+      setMappingConfig({ projectGroups: res.config.projectGroups ?? [], orgMappings: res.config.orgMappings ?? [] });
       setChartFieldIds(res.config.chartFields.map((c) => c.id));
       setChartFieldNames(Object.fromEntries(res.config.chartFields.map((c) => [c.id, c.name])));
     });
@@ -181,7 +184,8 @@ const App = () => {
         <Text>
           Portal customers can run JQL against the projects selected below. They only see tickets whose issue
           security level name exactly matches the name of one of their JSM organizations. Tickets without a
-          security level are never shown. Preset filters never widen this.
+          security level are never shown, unless an organization mapping below grants a whole project. Filters,
+          dashboards and presets never widen this: whoever opens them runs every query with their own access.
         </Text>
       </SectionMessage>
 
@@ -215,9 +219,21 @@ const App = () => {
         />
       </Stack>
 
+      {mappingConfig && (
+        <MappingsSection
+          call={call}
+          initialGroups={mappingConfig.projectGroups}
+          initialMappings={mappingConfig.orgMappings}
+          orgNames={orgNames}
+          needOrgs={() => setWantOrgs(true)}
+        />
+      )}
+
+      <DashboardsSection call={call} />
+
       <Stack space="space.100">
         <Heading size="small">Published filters</Heading>
-        <Text>Filters and dashboards published by author organizations. Deleting removes them for all target organizations.</Text>
+        <Text>Filters published by author organizations. Deleting removes them for all target organizations.</Text>
         <DynamicTable
           head={{
             cells: [
@@ -260,11 +276,11 @@ const App = () => {
       </Stack>
 
       <Stack space="space.100">
-        <Heading size="small">Chart fields</Heading>
+        <Heading size="small">Approved fields (charts and table columns)</Heading>
         <Text>
-          Customers can group charts by the standard fields (status, priority, request type, reporter, assignee,
-          project, resolution, created month). Add custom fields below. Only add fields that customers are allowed
-          to see, because chart values are shown to them.
+          Customers can group charts by the standard fields and show the standard columns (status, priority, dates,
+          assignee, fix versions, components, labels, links, …). Custom fields added here can also be used for charts,
+          table columns and the read-only ticket view. Only add fields that customers are allowed to see.
         </Text>
         <Select
           inputId="chart-fields"
@@ -343,7 +359,7 @@ const App = () => {
                 />
               </Stack>
               <Stack space="space.050">
-                <Label labelFor="gadget-type">Gadgets (shown on the Charts tab when this preset is picked)</Label>
+                <Label labelFor="gadget-type">Gadgets (charts shown in Reporting → Quick search when this preset is picked)</Label>
                 <GadgetListEditor
                   gadgets={draft.gadgets}
                   fields={gadgetFields}

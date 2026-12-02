@@ -9,28 +9,34 @@ the name of one of the customer's JSM organizations**. Clicking a key opens the 
 
 ## Where it appears
 
+Everything is in one place: **"Reporting"** on the help center home (Custom UI, `static/dashboard`).
+
 | Location | Module |
 |---|---|
-| Help center home, top panel (**collapsed by default**, click "▸ Search your organization's tickets"): saved filters + ticket list (no charts) | `jiraServiceManagement:portalHeader` (`pages: help_center`) |
-| Portal user menu → **"Reporting"** (xlarge modal): saved filters, **Charts** tab (2 gadgets per row) + List tab | `jiraServiceManagement:portalUserMenuAction` |
+| Help center home, top panel **"▸ Reporting"** (collapsed by default; the open/closed state is remembered per browser) | `jiraServiceManagement:portalHeader` (`jql-portal-header`, `pages: help_center`, no `viewportSize` so the frame resizes to its content) |
 
-In both places the JQL box sits in a collapsed **"▸ Advanced search"** section. All visible tickets are listed
-on load, and picking a saved filter runs it. The same UI file (`src/frontend/portal.jsx`) serves both modules
-and switches on `moduleKey`.
+**Everything is a dashboard.** The dashboard picker starts with the built-in **Quick search** dashboard: one
+"Filter results" table plus the saved-filter bar (pick a filter or type JQL → Search; *Save as filter*,
+*Update filter*, *Delete filter*). When a picked filter has its own charts (for example an admin preset), they
+show below the table. All other entries are dashboards (own, shared, published, recommended); their gadgets can
+copy the JQL of any saved filter.
 
-The help center panel makes no API calls until it's expanded for the first time.
+The panel makes no API calls until it's opened. Tickets without a portal page open in the read-only ticket view
+inside the panel (← Back returns to the dashboard with its page and sort kept).
 
-The filter actions (Save as new / Update / Delete filter) sit inside "Advanced search", next to Search.
 The list's **Type** column shows the work item type icon, with the type and request type on hover. The backend
 fetches icons with app permissions and returns them inline as `data:` URIs, so customers don't need access to
 Jira's icon URLs. With app permissions, Jira returns icon URLs through `api.atlassian.com/ex/jira/<cloudId>/…`,
 so that prefix is removed before fetching.
 
-The Reporting modal uses `viewportSize: xlarge` (about 950px on a 1600px screen), the widest size that works.
-Custom sizes pass the manifest schema but break in the portal (checked on the sandbox, 2026-12-01):
-`{width: 95vw, height: 90vh}` hid the menu item, and `{width: 1600px}` was ignored and broke every backend call
-in the modal. The help center panel's width comes from the portal layout and can't be changed by the app.
-| Jira settings → Apps → "Portal JQL search" | `jira:adminPage` (searchable projects, chart fields, preset filters) |
+The panel's width comes from the portal layout (the full content width; 723px in an 819px window). The app fills
+100% of the frame, and the height follows the content (`viewportSize` is left out on purpose: with it, the frame
+stayed at 150px and scrolled inside); tables scroll sideways when they don't fit. (Earlier versions also had user-menu modals; custom modal sizes
+broke in the portal, see git history.)
+
+| Location | Module |
+|---|---|
+| Jira settings → Apps → "Portal JQL search" | `jira:adminPage` (searchable projects, organization mappings, approved fields, preset filters, shared dashboards) |
 
 ## Visibility rule (enforced in the backend, `src/index.js` + `src/lib/jql.js`)
 
@@ -43,10 +49,56 @@ in the modal. The help center panel's width comes from the portal layout and can
    ```
    project in (<admin-selected>) AND level in (<matching levels>) AND (<customer JQL>) ORDER BY <customer order | updated DESC>
    ```
+   With organization mappings (below) the scope part becomes an OR of rules, e.g.
+   `((project in (SGSD, SGSTLG) AND level in ("ALC")) OR (project in (DOCS))) AND (<customer JQL>) …`
 4. Customer JQL is rejected if its parentheses/quotes could break out of the `( … )` wrapper (e.g. `x) OR (y`).
 5. Every returned issue is checked again (project + security level) before it's sent to the browser.
 
 No org/level match → nothing is visible. Tickets without a security level are never shown, not even to their reporter.
+
+## Organization → project mappings (admin)
+
+On the admin page an organization can get access to more projects than the searchable service projects,
+for example a Jira Software project such as SGSTLG:
+
+- **Directly** (pick projects) or through a **project group** (a named set of projects defined in the app, reusable
+  for many organizations).
+- Per mapping the admin chooses the **security level rule**:
+  - *Level = organization* (default): only tickets whose security level name equals that organization's name.
+  - *Whole project*: every ticket in those projects, whatever its security level. Use only for projects that hold
+    nothing from other customers; the admin page warns about this, and saving logs `AUDIT mappings … whole-project`.
+- Mapped projects are fully searchable for that organization (JQL, filters, tables, charts, Links column).
+- Mappings of other organizations never apply. With view-as, the viewed organization's mappings apply.
+- Tickets of the searchable service projects open in the portal. Tickets of mapped projects open in the app's
+  **read-only ticket view** (approved fields, description, visible links; no comments).
+
+Rules are built in `src/lib/mapping.js` (`buildScopeRules`) and enforced by `buildRestrictedJql` / `isIssueVisible`
+in `src/lib/jql.js`.
+
+## Dashboards (Custom UI)
+
+Help center → **Reporting**. Built with Custom UI (plain React + CSS) because UI Kit tables can't scroll
+sideways, and a 12-column table doesn't fit the portal's width.
+
+- A dashboard has a name and up to 12 gadgets, full or half width (two side by side):
+  - **Filter results** table: columns chosen per gadget (standard columns + admin-approved fields, reorderable),
+    sorting by clicking a header (server-side `ORDER BY` from a whitelist, so the order is right across all pages),
+    10/20/50 rows per page with Previous/Next, approximate total ("1–10 of 1,234"), Refresh, "Last refreshed".
+    The table scrolls sideways with the Key column fixed; ◀ ▶ buttons and a visible scrollbar help mouse users.
+  - **Charts**: pie, donut, bar, horizontal bar, stacked, created vs resolved, with conditions (e.g. exclude done).
+- Each gadget stores its **own copy of the JQL** ("Copy JQL from a saved filter" fills it), so a published dashboard
+  keeps working when the source filter changes or is deleted.
+- **Links column**: only linked tickets the viewer could see themselves; done tickets are crossed out.
+- Sharing, same model as filters: *Only me*, *Everyone in my organization*, *Publish to other organizations*
+  (author organizations such as SG), *Recommended* (Jira admins, optionally limited to organizations).
+  Only the creator (or a Jira admin) can change a published dashboard; others can **Copy** it.
+- **Quick search**: the built-in dashboard with one table, the saved-filter bar (save / update / delete) and the
+  picked filter's own charts.
+- Every gadget runs with the **viewer's** scope (`tableData`, `chartData`, `issueDetail`), so sharing never widens
+  access.
+
+The UI is in `static/dashboard/src` and must be built before deploying: `npm run build:ui` (esbuild →
+`static/dashboard/build`, not committed).
 
 ## Saved filters
 
@@ -95,9 +147,8 @@ Storage: `published-filters` holds `[{ id, name, jql, gadgets, targets, ownerAcc
 
 ## Charts (gadgets)
 
-Charts live in the **Reporting** modal (user menu). It opens on the **Charts** tab, with **List** next to it.
-Charts follow the last search (or the selected filter) and are laid out **two per row**. The default layout
-is pie by status and bar by priority.
+Charts are dashboard gadgets (half or full width). A saved filter can also carry its own charts (admin presets);
+they show in Quick search below the table when the filter is picked.
 Jira's own dashboard gadgets can't be used, because portal-only customers can't open Jira dashboards, so the app
 computes them itself (`src/lib/charts.js`, resolver `chartData`).
 
@@ -147,6 +198,7 @@ The app is registered (developer space "SG Atlassian Team JIRA Dev") and install
 ```bash
 cd jsm-portal-jql-search
 npm install
+npm run build:ui
 forge lint
 forge deploy -e development
 ```
@@ -167,8 +219,10 @@ server and open `/preview/`.
 npm test
 ```
 These unit tests cover the JQL wrapper, escaping, break-out attempts, exact level matching, the post-filter,
-filter validation, preset visibility by org, merging of shared filters, and chart aggregation (grouping,
-"Other" folding, custom field value shapes, stacked counts, time buckets, gadget validation).
+filter validation, preset visibility by org, merging of shared filters, chart aggregation (grouping,
+"Other" folding, custom field value shapes, stacked counts, time buckets, gadget validation), organization
+mappings (level rule vs whole project, other orgs' mappings never apply, multi-rule JQL) and dashboard
+validation (columns, sort whitelist, JQL copies, limits).
 
 ## Verify on the dev site
 
@@ -202,13 +256,26 @@ filter validation, preset visibility by org, merging of shared filters, and char
       from the admin value picker ("Closed (760)"). Saved; condition shown in the Gadgets column after reload. In the
       portal it showed under "Recommended" ("· 1 chart"), loaded its one-gadget layout, the pie had no Closed slice
       and showed "Only tickets where Status is not Closed." Removed and saved again.
+- [x] Dashboards (2026-12-02, as SG admin, Custom UI): quick search "1–10 of 7,495" with Next/Previous; created a
+      private dashboard with a table (`statusCategory != Done`, 489) and two pies, one with "Exclude done tickets"
+      (no Closed slice, note shown); edited the table JQL; deleted the dashboard.
+- [x] Organization mapping (2026-12-02): SG → SGSTLG as "Whole project" (warning shown, `AUDIT mappings … whole-project
+      access for SG` logged). SGSTLG tickets appeared (117; quick search 7,495 → 7,612), and clicking SGSTLG-118 opened
+      the read-only view (fields, description, no comments). Mapping removed again.
+- [x] Reporting on the help center (2026-12-02, as SG admin, v2.30.0): collapsed header, opens to Quick search
+      "1–20 of 7,495"; frame 723px wide in an 819px window (full content width), height follows content. Saved a
+      private filter from the JQL box → selected and run, Update/Delete shown → deleted with confirmation.
+- [ ] Inline ticket view with ← Back (needs a mapped project), Update filter, filter charts below the table.
+- [ ] Dashboards as a portal-only customer; half-width gadgets side by side on a normal desktop screen (the test pane
+      was only 800px wide, so they stacked); publish/recommend a dashboard and open it as a recipient; view-as with a
+      mapping of another organization (must not apply; covered by unit tests).
 - [ ] Real recipients: as a customer of a target org, it shows under "From SG" with only their tickets. As a non-SG customer, no view-as.
 - [ ] Save an admin preset limited to one org and check that only that org's customers see it.
 - [ ] Try break-out JQL as a customer (`x) OR (y`, `ORDER BY key, (x)`): it should show a "rejected" error.
 
 ## Known behaviour
 
-- Pages hold up to 50 results; "Load more" fetches the next page.
+- Tables show 10/20/50 rows per page (Quick search: 20) with Previous / Next.
 - Jira's JQL error messages are shown to the customer. They may mention the allowed project keys and the
   customer's own org names.
 - Search runs as the app, so the caller's own Jira permissions are not used. The rule above is the only gate.
