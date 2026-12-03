@@ -1,6 +1,8 @@
 modules:
-  # "Reporting" modal from the portal user menu (Custom UI, static/dashboard): dashboards with
-  # "Filter results" tables and charts, quick search and saved filters.
+  # "Reporting" from the portal user menu (Custom UI, static/dashboard): dashboards with
+  # "Filter results" tables and charts, quick search and saved filters. The menu item's own modal can
+  # be at most xlarge, so it immediately opens a fullscreen modal (@forge/bridge Modal) with the same
+  # resource and closes itself when that one is closed.
   # Built with `npm run build:ui` before `forge deploy`.
   jiraServiceManagement:portalUserMenuAction:
     - key: jql-portal-menu

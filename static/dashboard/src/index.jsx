@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { view } from '@forge/bridge';
+import { Modal, view } from '@forge/bridge';
 import { call, typeLabel } from './api';
 import { Chart } from './charts';
 import { DetailView } from './detail';
@@ -8,7 +8,7 @@ import { DashboardEditor, DEFAULT_COLUMNS } from './editor';
 import { TableGadget } from './table';
 import { FilterBar } from './filters';
 
-// Custom UI "Reporting" modal (portal user menu).
+// Custom UI "Reporting" (portal user menu, opened as a fullscreen modal).
 // Everything is a dashboard: "Quick search" is a built-in one-table dashboard with saved filters.
 // Dashboards hold gadgets with their own JQL copies; every gadget runs with the viewer's own scope
 // on the server (tableData / chartData / issueDetail), so a shared dashboard never shows more than
@@ -79,7 +79,8 @@ function ChartGadget({ gadget, viewAs, reloadKey }) {
 function Gadget({ gadget, viewAs, onDetail, reloadKey }) {
   const title = gadget.title || (gadget.type === 'table' ? 'Filter results' : typeLabel(gadget.type));
   return (
-    <section className={`gadget ${gadget.width === 'half' ? 'half' : 'full'}`}>
+    // Tables always take the full row; charts marked "side by side" share a row (up to three, see styles.css).
+    <section className={`gadget ${gadget.type !== 'table' && gadget.width === 'half' ? 'half' : 'full'}`}>
       <div className="gadget-head">
         <h2>{gadget.type === 'table' ? `Filter Results: ${title}` : title}</h2>
       </div>
@@ -314,11 +315,45 @@ function Reporting() {
 }
 
 /** Portal user menu → "Reporting" modal. */
+// The user menu item's modal can be at most xlarge (about 950px), so it only launches Reporting in a
+// fullscreen modal (@forge/bridge Modal, same resource) and closes itself when that one is closed.
+// Inside the fullscreen modal, extension.modal.fullscreen is set. A modal keeps the module type of
+// whatever opened it, so that flag (not extension.type) decides what to render.
+function Launcher() {
+  const [error, setError] = useState(null);
+  const open = () => {
+    setError(null);
+    try {
+      new Modal({
+        resource: 'dashboard-ui',
+        size: 'fullscreen',
+        title: 'Reporting',
+        context: { fullscreen: true },
+        onClose: () => view.close().catch(() => {}),
+      }).open();
+    } catch (e) {
+      setError('Reporting could not be opened in full screen.');
+    }
+  };
+  useEffect(open, []);
+  return (
+    <div className="launcher">
+      {error ? <div className="msg error">{error}</div> : <p className="hint">Opening Reporting in full screen…</p>}
+      <button className="primary" onClick={open}>
+        Open Reporting
+      </button>
+    </div>
+  );
+}
+
 function App() {
+  const [ctx, setCtx] = useState(null);
   useEffect(() => {
     view.theme?.enable?.().catch(() => {});
+    view.getContext().then(setCtx, () => setCtx({}));
   }, []);
-  return <Reporting />;
+  if (!ctx) return null;
+  return ctx.extension?.modal?.fullscreen ? <Reporting /> : <Launcher />;
 }
 
 createRoot(document.getElementById('root')).render(<App />);

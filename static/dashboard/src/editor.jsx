@@ -215,10 +215,16 @@ function GadgetEditor({ gadget, index, count, context, filters, viewAs, onChange
         </label>
         <label>
           Width
-          <select value={gadget.width} onChange={(e) => set({ width: e.target.value })}>
-            <option value="full">Full width</option>
-            <option value="half">Half width (two side by side)</option>
-          </select>
+          {gadget.type === 'table' ? (
+            <select value="full" disabled>
+              <option value="full">Full width (always for tables)</option>
+            </select>
+          ) : (
+            <select value={gadget.width} onChange={(e) => set({ width: e.target.value })}>
+              <option value="full">Full width</option>
+              <option value="half">Side by side (up to three per row)</option>
+            </select>
+          )}
         </label>
         <label>
           Title

@@ -69,9 +69,13 @@ th.key { position: sticky; left: 0; z-index: 2; }
 td.key { z-index: 1; box-shadow: 1px 0 0 var(--border); }
 
 /* --- Dashboards --------------------------------------------------------- */
-.dashboard { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+/* 6-column grid: tables and full-width charts span the row, side-by-side charts take a third
+   (half below 1100px, full below 720px). Reporting runs in a fullscreen modal, so wide screens fit three. */
+.dashboard { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 16px; }
 .gadget { position: relative; margin-bottom: 0; min-width: 0; }
 .gadget.full { grid-column: 1 / -1; }
+.gadget.half { grid-column: span 2; }
+@media (max-width: 1100px) { .gadget.half { grid-column: span 3; } }
 .gadget-head h2 { padding-right: 190px; }
 .gadget-tools { position: absolute; top: 6px; right: 8px; display: flex; gap: 2px; }
 button.icon { padding: 0 6px; }
@@ -79,7 +83,7 @@ button.icon { padding: 0 6px; }
 .dash-meta { margin: -4px 0 10px; }
 .hint { color: var(--subtlest); font-size: 12px; }
 .empty { color: var(--subtlest); padding: 12px; }
-@media (max-width: 720px) { .dashboard { grid-template-columns: 1fr; } .gadget.half { grid-column: 1 / -1; } }
+@media (max-width: 720px) { .gadget.half { grid-column: 1 / -1; } }
 
 /* Charts */
 .chart-body { padding: 0 12px 12px; }
@@ -149,3 +153,7 @@ button.danger { background: var(--ds-background-danger-bold, #c9372c); color: va
 html, body, #root { width: 100%; box-sizing: border-box; }
 .filterbar { margin-bottom: 4px; }
 .inline-form { margin: 0 0 12px; }
+
+/* User menu launcher (opens the fullscreen modal) */
+.launcher { display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center; min-height: 200px; }
+.launcher .msg { margin: 0; }

@@ -14,7 +14,7 @@ added to the help center page itself.
 
 | Location | Module |
 |---|---|
-| Portal user menu (avatar, top right) → **"Reporting"** (modal) | `jiraServiceManagement:portalUserMenuAction` (`jql-portal-menu`, `viewportSize: xlarge`) |
+| Portal user menu (avatar, top right) → **"Reporting"** (fullscreen modal) | `jiraServiceManagement:portalUserMenuAction` (`jql-portal-menu`, `viewportSize: xlarge`) |
 
 **Everything is a dashboard.** The dashboard picker starts with the built-in **Quick search** dashboard: one
 "Filter results" table plus the saved-filter bar (pick a filter or type JQL → Search; *Save as filter*,
@@ -30,10 +30,15 @@ fetches icons with app permissions and returns them inline as `data:` URIs, so c
 Jira's icon URLs. With app permissions, Jira returns icon URLs through `api.atlassian.com/ex/jira/<cloudId>/…`,
 so that prefix is removed before fetching.
 
-The modal uses `viewportSize: xlarge` (about 950px on a 1600px screen), the widest size that works. Custom sizes
-pass the manifest schema but break in the portal (checked on the sandbox, 2026-12-01): `{width: 95vw, height: 90vh}`
-hid the menu item, and `{width: 1600px}` was ignored and broke every backend call in the modal. Tables scroll
-sideways when they don't fit. (Until v2.30.0 Reporting was a panel on the help center; see git history.)
+**Full screen.** The menu item's own modal can be at most `viewportSize: xlarge` (about 950px on a 1600px
+screen); `max` is not allowed there, and custom sizes pass the manifest schema but break in the portal (checked
+on the sandbox, 2026-12-01: `{width: 95vw, height: 90vh}` hid the menu item, `{width: 1600px}` was ignored and
+broke every backend call). So the menu modal only launches Reporting: it opens a second modal with the same
+resource through `@forge/bridge` `Modal` with `size: 'fullscreen'` and closes itself when that one is closed.
+The fullscreen modal gets `context: {fullscreen: true}` (read as `extension.modal.fullscreen`); a modal keeps the
+module type of whatever opened it, so that flag decides what renders. If the fullscreen modal can't be opened,
+the small modal shows an error and an "Open Reporting" button. Tables scroll sideways when they don't fit.
+(Until v2.30.0 Reporting was a panel on the help center; see git history.)
 
 | Location | Module |
 |---|---|
@@ -96,7 +101,8 @@ Rules are built in `src/lib/mapping.js` (`grantsFromPermissions`, `buildScopeRul
 Portal user menu → **Reporting**. Built with Custom UI (plain React + CSS) because UI Kit tables can't scroll
 sideways, and a 12-column table doesn't fit the portal's width.
 
-- A dashboard has a name and up to 12 gadgets, full or half width (two side by side):
+- A dashboard has a name and up to 12 gadgets. Tables are always full width; charts are full width or side by side
+  (three per row in the fullscreen modal, two below 1100px, one below 720px; stored as `width: 'half'`):
   - **Filter results** table: columns chosen per gadget (standard columns + admin-approved fields, reorderable),
     sorting by clicking a header (server-side `ORDER BY` from a whitelist, so the order is right across all pages),
     10/20/50 rows per page with Previous/Next, approximate total ("1–10 of 1,234"), Refresh, "Last refreshed".
@@ -163,7 +169,7 @@ Storage: `published-filters` holds `[{ id, name, jql, gadgets, targets, ownerAcc
 
 ## Charts (gadgets)
 
-Charts are dashboard gadgets (half or full width). A saved filter can also carry its own charts (admin presets);
+Charts are dashboard gadgets (side by side, up to three per row, or full width). A saved filter can also carry its own charts (admin presets);
 they show in Quick search below the table when the filter is picked.
 Jira's own dashboard gadgets can't be used, because portal-only customers can't open Jira dashboards, so the app
 computes them itself (`src/lib/charts.js`, resolver `chartData`).
@@ -282,13 +288,16 @@ validation (columns, sort whitelist, JQL copies, limits).
       private filter from the JQL box → selected and run, Update/Delete shown → deleted with confirmation.
 - [x] Reporting in the user menu (2026-12-02, as SG admin, v2.31.0): no panel on the help center any more; user
       menu → Reporting opens the modal with Quick search and real tickets (modal 651px in an 819px window).
+- [x] Fullscreen Reporting (2026-12-03, as SG admin, on scientificgames-ils-sandbox-2 in the separate DEV
+      environment `fullscreen-smoke`): user menu → Reporting opens the fullscreen modal directly (1552px wide in a
+      1600px window, 771px in 819px; xlarge was 920px / 651px); backend calls work inside it; closing it leaves no
+      modal open. Not yet checked as a portal-only customer or with real data on that site.
 - [x] Dedicated user mapping (2026-12-02, v3.0.0): admin form renders; saving with a fake token reached the site
       with Basic auth and was refused ("Jira rejected the email or API token"); nothing stored.
 - [ ] Dedicated user with a real API token: Check access lists its projects/levels; a customer of that org sees
       the extra tickets; revoking the token removes them within 2–10 minutes.
 - [ ] Inline ticket view with ← Back (needs a dedicated user mapping), Update filter, filter charts below the table.
-- [ ] Dashboards as a portal-only customer; half-width gadgets side by side on a normal desktop screen (the test pane
-      was only 800px wide, so they stacked); publish/recommend a dashboard and open it as a recipient; view-as with a
+- [ ] Dashboards as a portal-only customer; three side-by-side charts per row on a wide screen; publish/recommend a dashboard and open it as a recipient; view-as with a
       mapping of another organization (must not apply; covered by unit tests).
 - [ ] Real recipients: as a customer of a target org, it shows under "From SG" with only their tickets. As a non-SG customer, no view-as.
 - [ ] Save an admin preset limited to one org and check that only that org's customers see it.
