@@ -18,13 +18,14 @@ modules:
         - customer
         - unlicensed
 
-  # "Linked Requests" on a portal request (UI Kit): linked PR and IR tickets plus the request's attachments.
+  # "Linked Requests" on a portal request: linked PR and IR tickets plus the request's attachments.
+  # Custom UI, the same resource as Reporting (static/dashboard/src/panel.jsx): only Custom UI can open the
+  # fullscreen ticket view (@forge/bridge Modal) that a linked key leads to.
   # Moved here from scigames-jira-extensions; settings are on the admin page.
   jiraServiceManagement:portalRequestDetailPanel:
     - key: linked-requests-panel
       title: Linked Requests
-      resource: panel-ui
-      render: native
+      resource: dashboard-ui
       resolver:
         function: resolver
       unlicensedAccess:
@@ -47,8 +48,6 @@ modules:
 resources:
   - key: admin-ui
     path: src/frontend/admin.jsx
-  - key: panel-ui
-    path: src/frontend/panel.jsx
   - key: dashboard-ui
     path: static/dashboard/build
 

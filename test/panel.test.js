@@ -8,9 +8,6 @@ import {
   normalisePanelSettings,
   PanelInputError,
   panelSettingsOf,
-  ticketFields,
-  ticketView,
-  visibleComments,
 } from '../src/lib/panel.js';
 
 const settings = { ...DEFAULT_PANEL_SETTINGS, plannedReleaseField: 'customfield_10701' };
@@ -29,7 +26,8 @@ const panel = (links, linkedIssues, prIssues, extra = {}) =>
   buildPanelData({
     issue: request(links, extra.project),
     linkedIssues,
-    pr: extra.pr ?? { state: 'ok', issues: prIssues, openInJira: extra.openInJira },
+    pr: extra.pr ?? { state: 'ok', issues: prIssues },
+    linkMode: extra.linkMode,
     attachments: extra.attachments ?? [],
     settings: extra.settings ?? settings,
   });
@@ -47,8 +45,8 @@ test('the PR rows are exactly the linked PRs the access returned, in either link
   const data = panel([outward('PR-1'), inward('PR-2'), outward('PR-3')], all, [linked('PR-1', 'PR', '25.1'), linked('PR-2', 'PR')]);
   assert.deepEqual(linkedPrKeys(all, settings), ['PR-1', 'PR-2', 'PR-3']);
   assert.deepEqual(data.linkedPrs, [
-    { key: 'PR-1', statusName: 'Open', plannedReleaseText: '25.1', openInJira: false },
-    { key: 'PR-2', statusName: 'Open', plannedReleaseText: 'pending', openInJira: false },
+    { key: 'PR-1', statusName: 'Open', plannedReleaseText: '25.1' },
+    { key: 'PR-2', statusName: 'Open', plannedReleaseText: 'pending' },
   ]);
   assert.equal(data.prState, 'ok');
 });
@@ -62,9 +60,15 @@ test('tickets that are not linked PRs never become PR rows', () => {
   assert.deepEqual(data.linkedPrs.map((p) => p.key), ['PR-1']);
 });
 
-test('with the caller own access, rows are marked as openable in Jira', () => {
-  const data = panel([outward('PR-1')], [linked('PR-1', 'PR')], [linked('PR-1', 'PR')], { openInJira: true });
-  assert.equal(data.linkedPrs[0].openInJira, true);
+test('linked keys open as the caller access allows', () => {
+  const data = (linkMode) => panel([outward('PR-1'), outward('IR-1')], [linked('PR-1', 'PR'), linked('IR-1', 'IR')], [linked('PR-1', 'PR')], { linkMode });
+  assert.equal(data('view').linkMode, 'view'); // dedicated user: Reporting's ticket view
+  assert.equal(data('jira').linkMode, 'jira'); // own Jira access
+  assert.equal(data(undefined).linkMode, 'none');
+  assert.equal(data('anything').linkMode, 'none');
+  assert.deepEqual(data('view').linkedIrs, [{ key: 'IR-1', statusName: 'Open' }]);
+  // Requests of other projects carry the mode too (no linked rows there).
+  assert.equal(panel([], [], [], { project: 'OTHER', linkMode: 'view' }).linkMode, 'view');
 });
 
 test('denied and failed access show the section with a message and no rows', () => {
@@ -107,63 +111,6 @@ test('without a planned-release field the Release column is left out', () => {
   const data = panel([outward('PR-1')], [linked('PR-1', 'PR')], [linked('PR-1', 'PR', '25.1')], { settings: DEFAULT_PANEL_SETTINGS });
   assert.equal(data.showRelease, false);
   assert.equal(data.linkedPrs[0].plannedReleaseText, null);
-});
-
-const adf = (text) => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
-const comment = (text, created, extra = {}) => ({ author: { displayName: 'Dev' }, created, body: adf(text), ...extra });
-
-test('only unrestricted, non-internal comments are shown, newest first', () => {
-  const shown = visibleComments([
-    comment('first', '2026-12-01T10:00:00.000+0000'),
-    comment('for developers', '2026-12-02T10:00:00.000+0000', { visibility: { type: 'role', value: 'Developers' } }),
-    comment('internal note', '2026-12-03T10:00:00.000+0000', { jsdPublic: false }),
-    comment('public reply', '2026-12-04T10:00:00.000+0000', { jsdPublic: true }),
-    comment('   ', '2026-12-05T10:00:00.000+0000'),
-    { created: '2026-12-06T10:00:00.000+0000', body: adf('no author') },
-  ]);
-  assert.deepEqual(shown, [
-    { author: 'Unknown', created: '2026-12-06T10:00:00.000+0000', text: 'no author' },
-    { author: 'Dev', created: '2026-12-04T10:00:00.000+0000', text: 'public reply' },
-    { author: 'Dev', created: '2026-12-01T10:00:00.000+0000', text: 'first' },
-  ]);
-  assert.deepEqual(visibleComments(undefined), []);
-});
-
-test('the ticket view lists filled fields, approved custom fields, description and comments', () => {
-  const customFields = [{ id: 'customfield_10701', name: 'Planned release' }, { id: 'customfield_1', name: 'Severity' }];
-  assert.ok(ticketFields(settings, customFields).includes('customfield_1'));
-  const view = ticketView({
-    issue: {
-      key: 'PR-1',
-      fields: {
-        summary: 'Fix it',
-        issuetype: { name: 'PR' },
-        status: { name: 'Open' },
-        project: { name: 'Problems' },
-        priority: { name: 'High' },
-        created: '2026-12-01T10:00:00.000+0000',
-        customfield_10701: { value: '25.1' },
-        customfield_1: { value: 'S2' },
-        description: adf('Broken.'),
-      },
-    },
-    comments: [comment('working on it', '2026-12-02T10:00:00.000+0000')],
-    settings,
-    customFields,
-    openInJira: false,
-  });
-  assert.deepEqual(view.fields, [
-    { label: 'Planned release', value: '25.1', kind: null },
-    { label: 'Priority', value: 'High', kind: null },
-    { label: 'Assignee', value: 'Unassigned', kind: null },
-    { label: 'Created', value: '2026-12-01T10:00:00.000+0000', kind: 'date' },
-    { label: 'Severity', value: 'S2', kind: null },
-  ]);
-  assert.deepEqual([view.key, view.summary, view.typeName, view.statusName, view.project], ['PR-1', 'Fix it', 'PR', 'Open', 'Problems']);
-  assert.equal(view.description, 'Broken.');
-  assert.equal(view.comments.length, 1);
-  assert.equal(view.url, null);
-  assert.equal(ticketView({ issue: { key: 'PR-1', fields: {} }, comments: [], settings, customFields: [], openInJira: true }).url, '/browse/PR-1');
 });
 
 test('stored settings fall back to the defaults', () => {

@@ -3,18 +3,17 @@
 // Every call first checks, as the calling user, that they can open the request. The request, its links, the
 // linked IRs and the attachments are read as the app. Linked PRs are read with the caller's access
 // (lib/access.js): as the organization's dedicated user, or with the caller's own Jira permissions.
+// The panel UI is part of the Reporting Custom UI (static/dashboard/src/panel.jsx); a linked key opens
+// Reporting's read-only ticket view (issueDetail in index.js), the ticket in Jira, or nothing (linkMode).
 import api, { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
 import {
   buildPanelData,
   collectIssueLinks,
   linkedPrKeys,
-  MAX_COMMENTS,
   normalisePanelSettings,
   PanelInputError,
   panelSettingsOf,
-  ticketFields,
-  ticketView,
 } from './lib/panel.js';
 import { ACCESS_DENIED_MESSAGE, MODE, READ_USER_FAILED_MESSAGE } from './lib/access.js';
 import { ReadUserError, requestAsReadUser } from './read-user.js';
@@ -32,11 +31,11 @@ const NEEDS_CONSENT = 'NEEDS_AUTHENTICATION_ERR';
 
 /**
  * deps (from index.js): handle, UserFacingError, readJson, getConfig, assertJiraAdmin, getServiceDesks,
- * getCustomFields, CONFIG_KEY, getCallerAccess, getChartContext.
+ * getCustomFields, CONFIG_KEY, getCallerAccess.
  */
 export function registerPanel(resolver, deps) {
   const { handle, UserFacingError, readJson, getConfig, assertJiraAdmin, getServiceDesks, getCustomFields, CONFIG_KEY } = deps;
-  const { getCallerAccess, getChartContext } = deps;
+  const { getCallerAccess } = deps;
 
   /** Like `handle`, but lets Forge's consent request through. */
   const portal = (what, fn) => async (req) => {
@@ -62,6 +61,10 @@ export function registerPanel(resolver, deps) {
     // JSM decides; anything but "yes" is a denial.
     const res = await api.asUser().requestJira(route`/rest/servicedeskapi/request/${requestKey}`, { headers: JSON_HEADERS });
     if (!res.ok) {
+      // Why a caller was refused is not visible to them; the log keeps it for troubleshooting.
+      console.warn(
+        `panel: request check refused: ${requestKey} as ${req.context.accountId} (${req.context.accountType ?? 'unknown account type'}): HTTP ${res.status}`,
+      );
       if ([401, 403, 404].includes(res.status)) throw new UserFacingError(ACCESS_DENIED_MESSAGE);
       await readJson(res, 'Check request access');
     }
@@ -101,12 +104,6 @@ export function registerPanel(resolver, deps) {
     return issues;
   }
 
-  /** GET a Jira path with the caller's access (mode 'read-user' or 'own'). */
-  async function getWithAccess({ access, mapping }, path, routePath, what) {
-    if (access.mode === MODE.READ_USER) return requestAsReadUser(mapping, path);
-    return readJson(await api.asUser().requestJira(routePath, { headers: JSON_HEADERS }), what);
-  }
-
   async function getAttachments(requestKey) {
     const attachments = [];
     for (let start = 0; ; ) {
@@ -126,8 +123,7 @@ export function registerPanel(resolver, deps) {
     audit({ accountId: req.context.accountId, org: caller.access.org, mode: caller.access.mode, ...event });
 
   /** The linked PRs the caller's access returns: { state, issues, message?, openInJira? } (see buildPanelData). */
-  async function readLinkedPrs(req, requestKey, prKeys, settings) {
-    const caller = await getCallerAccess(req);
+  async function readLinkedPrs(req, caller, requestKey, prKeys, settings) {
     const { access, mapping } = caller;
     if (access.mode === MODE.DENIED) {
       await log(req, caller, { action: 'panel', target: requestKey, result: 'denied', detail: access.reason });
@@ -137,7 +133,7 @@ export function registerPanel(resolver, deps) {
     try {
       const issues = await bulkFetch(access.mode === MODE.READ_USER ? mapping : 'user', prKeys, fields);
       await log(req, caller, { action: 'panel', target: requestKey, detail: `${issues.length} of ${prKeys.length} linked PR(s)` });
-      return { state: 'ok', issues, openInJira: access.mode === MODE.OWN };
+      return { state: 'ok', issues };
     } catch (e) {
       if (!(e instanceof ReadUserError)) throw e;
       console.error(`panel: dedicated user of ${access.org} failed: ${e.message}`);
@@ -152,64 +148,16 @@ export function registerPanel(resolver, deps) {
     portal('Loading linked requests', async (req) => {
       const requestKey = await openRequestKey(req);
       const settings = panelSettingsOf(await getConfig());
-      const [{ issue, keys }, attachments] = await Promise.all([getRequestLinks(requestKey, settings), getAttachments(requestKey)]);
+      const [{ issue, keys }, attachments, caller] = await Promise.all([
+        getRequestLinks(requestKey, settings),
+        getAttachments(requestKey),
+        getCallerAccess(req),
+      ]);
       const linkedIssues = keys.length ? await bulkFetch('app', keys, ['issuetype', 'status']) : [];
       const prKeys = linkedPrKeys(linkedIssues, settings);
-      const pr = prKeys.length ? await readLinkedPrs(req, requestKey, prKeys, settings) : { state: 'ok', issues: [] };
-      return buildPanelData({ issue, linkedIssues, pr, attachments, settings });
-    }),
-  );
-
-  /** Portal: read-only view of one PR that is linked to the open request, with unrestricted comments. */
-  resolver.define(
-    'panelTicket',
-    portal('Loading the ticket', async (req) => {
-      const requestKey = await openRequestKey(req);
-      const key = String(req.payload?.key ?? '');
-      const settings = panelSettingsOf(await getConfig());
-      const { keys } = await getRequestLinks(requestKey, settings);
-      // Only tickets linked to the request the caller is on.
-      if (!ISSUE_KEY.test(key) || !keys.includes(key)) throw new UserFacingError(ACCESS_DENIED_MESSAGE);
-
-      const caller = await getCallerAccess(req);
-      if (caller.access.mode === MODE.DENIED) {
-        await log(req, caller, { action: 'panel-ticket', target: key, result: 'denied', detail: caller.access.reason });
-        throw new UserFacingError(ACCESS_DENIED_MESSAGE);
-      }
-      const { customFields } = await getChartContext();
-      const fields = ticketFields(settings, customFields).join(',');
-      let issue;
-      let comments;
-      try {
-        [issue, comments] = await Promise.all([
-          getWithAccess(caller, `/rest/api/3/issue/${key}?fields=${fields}`, route`/rest/api/3/issue/${key}?fields=${fields}`, 'Load ticket'),
-          getWithAccess(
-            caller,
-            `/rest/api/3/issue/${key}/comment?orderBy=-created&maxResults=${MAX_COMMENTS}`,
-            route`/rest/api/3/issue/${key}/comment?orderBy=-created&maxResults=${MAX_COMMENTS}`,
-            'Load comments',
-          ),
-        ]);
-      } catch (e) {
-        if (e?.name === NEEDS_CONSENT) throw e;
-        const hidden = e.status === 404 || (e.status === 403 && !(e instanceof ReadUserError));
-        const failed = e instanceof ReadUserError && !hidden;
-        if (!failed && !hidden) throw e;
-        await log(req, caller, {
-          action: 'panel-ticket',
-          target: key,
-          result: failed ? 'error' : 'denied',
-          detail: failed ? `${e.kind}${e.status ? ` HTTP ${e.status}` : ''}` : 'not visible',
-        });
-        if (failed) {
-          console.error(`panel: dedicated user of ${caller.access.org} failed: ${e.message}`);
-          throw new UserFacingError(READ_USER_FAILED_MESSAGE);
-        }
-        throw new UserFacingError(ACCESS_DENIED_MESSAGE);
-      }
-      if (issue.fields?.issuetype?.name !== settings.prType) throw new UserFacingError(ACCESS_DENIED_MESSAGE);
-      await log(req, caller, { action: 'panel-ticket', target: key });
-      return ticketView({ issue, comments: comments?.comments, settings, customFields, openInJira: caller.access.mode === MODE.OWN });
+      const pr = prKeys.length ? await readLinkedPrs(req, caller, requestKey, prKeys, settings) : { state: 'ok', issues: [] };
+      const linkMode = { [MODE.READ_USER]: 'view', [MODE.OWN]: 'jira' }[caller.access.mode] ?? 'none';
+      return buildPanelData({ issue, linkedIssues, pr, attachments, settings, linkMode });
     }),
   );
 

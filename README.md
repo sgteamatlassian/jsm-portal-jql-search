@@ -17,7 +17,7 @@ added to the help center page itself. Each portal request also has a **"Linked R
 | Location | Module |
 |---|---|
 | Portal user menu (avatar, top right) → **"Reporting"** (fullscreen modal) | `jiraServiceManagement:portalUserMenuAction` (`jql-portal-menu`, `viewportSize: xlarge`) |
-| Portal request → **"Linked Requests"** panel | `jiraServiceManagement:portalRequestDetailPanel` (`linked-requests-panel`, UI Kit) |
+| Portal request → **"Linked Requests"** panel | `jiraServiceManagement:portalRequestDetailPanel` (`linked-requests-panel`, Custom UI, same resource as Reporting) |
 
 **Everything is a dashboard.** The dashboard picker starts with the built-in **Quick search** dashboard: one
 "Filter results" table plus the saved-filter bar (pick a filter or type JQL → Search; *Save as filter*,
@@ -69,15 +69,19 @@ No org/level match → nothing is visible. Tickets without a security level are 
 
 Moved here from `scigames-jira-extensions` (branch `feature/linked-requests-panel`, **not deployed yet**). It shows
 linked PR tickets (key, status, release), linked IR tickets (key, status) and the request's attachments.
-Rules in `src/lib/panel.js` (tested in `test/panel.test.js`), Jira calls in `src/panel.js`.
+Rules in `src/lib/panel.js` (tested in `test/panel.test.js`), Jira calls in `src/panel.js`, UI in
+`static/dashboard/src/panel.jsx`. The panel is Custom UI and uses the Reporting resource, because only Custom UI
+can open a fullscreen modal (`@forge/bridge` Modal); `index.jsx` decides from the context what to render (the
+panel, Reporting, or one ticket).
 
 - **Request check.** Before anything is read, the backend asks JSM **as the calling user** whether they can open
   the request (`/rest/servicedeskapi/request/<key>`). If not, the panel shows "Access denied." The request key
-  comes from the platform's context when it has one, otherwise from the browser.
+  comes from the platform's context when it has one, otherwise from the browser. A refusal is written to the
+  app log with the request, the account, its account type and the HTTP status (`panel: request check refused`).
 - Linked tickets show only for requests of the configured service project. Attachments always show.
 - PR and IR rows include links in both directions.
 - The request, its links, linked IRs and attachments are read as the app and don't depend on the caller's access.
-  The "Linked IR" section shows only when at least one outward IR exists; IR keys link to `/browse/<key>`.
+  The "Linked IR" section shows only when at least one outward IR exists.
 
 **Linked PRs use the access rules** ("Access rules and access log" below):
 
@@ -91,13 +95,21 @@ Rules in `src/lib/panel.js` (tested in `test/panel.test.js`), Jira calls in `src
 - Jira decides which PRs come back. The former rule (outward link with no or a public level, inward link with no
   level) is gone, and the two level settings were removed from the admin page.
 - The section shows as soon as a PR is linked, so a denied customer learns that a linked PR exists, nothing more.
-- **Read-only ticket view.** Clicking a PR key opens a dialog (`panelTicket`): type, status, planned release, the
-  standard fields, the admin-approved custom fields, the description and **comments without a visibility
-  restriction** (on service project tickets also no internal ones), newest first, at most 50, as plain text with
-  author and date. The backend only opens a PR that is linked to the request the caller is on, with the same
-  access as the table. Callers using their own access also get "Open in Jira".
+- **Where a linked key leads** (PR and IR alike, `linkMode` in the panel data):
+
+  | Caller's access | A linked key opens |
+  |---|---|
+  | Dedicated user of the organization | Reporting's **read-only ticket view** in a fullscreen modal (`issueDetail`): fields, description, attachments, embedded screenshots, public comments |
+  | Own Jira access | The ticket in Jira (`/browse/<key>`, new tab) |
+  | Denied | Nothing; the key is plain text |
+
+  The ticket view applies Reporting's rules for the organization, not the panel's: a linked ticket the dedicated
+  user can't see, or one in a project that doesn't name that user in Browse Projects, shows "This ticket does
+  not exist or you are not allowed to see it." The PR list itself is still read directly as the dedicated user,
+  so such a PR can be listed but not opened.
 - Licensed users may see Atlassian's one-time consent prompt the first time the panel reads with their own access.
-- Access log entries: `panel` (request key, result, how many linked PRs came back) and `panel-ticket` (PR key).
+- Access log entries: `panel` (request key, result, how many linked PRs came back); opening a ticket writes
+  Reporting's `ticket detail` entry.
 
 **Settings on the admin page** ("Linked requests panel", own Save button; stored as `config.panel`): service
 project, PR and IR work type names, planned-release field. Defaults: `SGSD`, `PR`, `IR`. The planned-release
@@ -210,7 +222,7 @@ organization (`mappingWarnings` in `src/lib/mapping.js`).
 - An entry holds time, account ID, organization, access mode, action, ticket key or search text (cut at 200
   characters), result and reason. No tokens; email addresses in free text are replaced by `[email]`.
 - The admin page shows the newest 200 (of the newest 1,000 looked at), optionally for one organization.
-- Written today: `mapping-saved`, `mapping-removed`, `check-access`, `panel`, `panel-ticket`, and for Reporting
+- Written today: `mapping-saved`, `mapping-removed`, `check-access`, `panel`, and for Reporting
   as a dedicated user `search`, `table`, `charts`, `field values`, `ticket detail`.
 - "Licensed" is what Forge reports for the caller (`context.accountType === 'licensed'`). If Forge reports
   nothing, the caller counts as unlicensed and a warning is logged.
@@ -424,8 +436,9 @@ IR rules, settings validation).
       customer without one sees "Access denied." in the PR section but still IRs and attachments; SG staff and
       licensed users see their own; a revoked token shows the error. Forge reports `licensed` for agents and not
       for portal-only customers.
-- [ ] Ticket dialog: opens from the panel on a portal request page (UI Kit modal inside the panel), shows fields,
-      description and only unrestricted comments; "Open in Jira" only with own access.
+- [ ] Panel as Custom UI (never deployed): renders on a portal request with the three lists; as a customer of an
+      organization with a dedicated user a PR or IR key opens the fullscreen ticket view and Back closes it; with
+      own access the key opens Jira; a refused request check is in the app log with its HTTP status.
 - [ ] Access layer (never deployed): "Check access" shows the two warnings; SG is not offered for a dedicated user;
       the access log lists mapping changes and checks, newest first, and filters by organization.
 - [x] Dedicated user with a real API token (2026-12-10, SB2, organization SLV): saving checked the token; Check

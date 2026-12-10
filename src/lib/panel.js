@@ -9,14 +9,14 @@
 //  - Without access the PR section shows "Access denied."; if the dedicated user fails, an error.
 //  - IRs and attachments do not depend on the access mode. The IR section shows only when at least one
 //    outward IR exists.
-
-import { adfToText, customCell } from './dashboards.js';
+//  - A linked key opens according to the caller's access (linkMode): 'view' = the read-only ticket view of
+//    Reporting (organization with a dedicated user), 'jira' = the ticket in Jira (own Jira access),
+//    'none' = not a link (no access).
 
 export class PanelInputError extends Error {}
 
 export const MAX_COMMENTS = 50;
-const MAX_COMMENT_TEXT = 5000;
-const MAX_DESCRIPTION = 20000;
+export const LINK_MODES = ['view', 'jira', 'none'];
 
 const MAX_NAME = 255;
 const FIELD_ID = /^customfield_\d+$/;
@@ -94,11 +94,11 @@ export function linkedPrKeys(linkedIssues, settings) {
  * issue: the request with issuetype, project, issuelinks (read as the app);
  * linkedIssues: all linked tickets with issuetype and status (read as the app; used for IRs and to know
  * whether a PR is linked);
- * pr: { state: 'ok' | 'denied' | 'error', issues, message?, openInJira? } where issues are the linked PRs
+ * pr: { state: 'ok' | 'denied' | 'error', issues, message? } where issues are the linked PRs
  * the caller's access returned (with status and the planned-release field);
- * attachments: [{ filename, url }].
+ * attachments: [{ filename, url }]; linkMode: how linked keys open ('view' | 'jira' | 'none').
  */
-export function buildPanelData({ issue, linkedIssues, pr, attachments, settings }) {
+export function buildPanelData({ issue, linkedIssues, pr, attachments, settings, linkMode = 'none' }) {
   const projectKey = issue?.fields?.project?.key ?? '';
   const request = { key: issue.key, issueTypeName: typeOf(issue), projectKey };
   const showRelease = Boolean(settings.plannedReleaseField);
@@ -112,6 +112,7 @@ export function buildPanelData({ issue, linkedIssues, pr, attachments, settings 
     showRelease,
     prState: 'ok',
     prMessage: null,
+    linkMode: LINK_MODES.includes(linkMode) ? linkMode : 'none',
   };
   if (projectKey !== settings.serviceProjectKey) return empty;
 
@@ -126,72 +127,12 @@ export function buildPanelData({ issue, linkedIssues, pr, attachments, settings 
       state === 'ok'
         ? (pr?.issues ?? [])
             .filter((i) => prKeys.has(i.key) && typeOf(i) === settings.prType)
-            .map((i) => ({ key: i.key, statusName: statusOf(i), plannedReleaseText: releaseOf(i, settings), openInJira: Boolean(pr.openInJira) }))
+            .map((i) => ({ key: i.key, statusName: statusOf(i), plannedReleaseText: releaseOf(i, settings) }))
         : [],
-    linkedIrs: irs.map((i) => ({ key: i.key, url: `/browse/${i.key}`, statusName: statusOf(i) })),
+    linkedIrs: irs.map((i) => ({ key: i.key, statusName: statusOf(i) })),
     showLinkedPrSection: prKeys.size > 0,
     showLinkedIrSection: irs.some((i) => links.get(i.key)?.hasOutwardLink),
     prState: state,
     prMessage: state === 'ok' ? null : pr.message ?? null,
-  };
-}
-
-/**
- * Comments customers may read: no visibility restriction (role or group) and, on service project tickets,
- * not internal. Newest first, at most MAX_COMMENTS, as plain text.
- */
-export function visibleComments(comments) {
-  return (comments ?? [])
-    .filter((c) => c && !c.visibility && c.jsdPublic !== false)
-    .map((c) => ({
-      author: c.author?.displayName ?? 'Unknown',
-      created: c.created ?? null,
-      text: adfToText(c.body).trim().slice(0, MAX_COMMENT_TEXT),
-    }))
-    .filter((c) => c.text)
-    .sort((a, b) => String(b.created ?? '').localeCompare(String(a.created ?? '')))
-    .slice(0, MAX_COMMENTS);
-}
-
-const names = (list) => (list ?? []).map((x) => x?.name).filter(Boolean).join(', ');
-
-/** Jira fields the ticket view needs. customFields: the admin-approved fields [{ id, name }]. */
-export function ticketFields(settings, customFields) {
-  return [
-    'summary', 'status', 'issuetype', 'priority', 'created', 'updated', 'resolutiondate', 'resolution', 'assignee',
-    'reporter', 'fixVersions', 'components', 'labels', 'description', 'project',
-    ...(settings.plannedReleaseField ? [settings.plannedReleaseField] : []),
-    ...customFields.map((c) => c.id),
-  ];
-}
-
-/** Read-only view of one linked PR. */
-export function ticketView({ issue, comments, settings, customFields, openInJira }) {
-  const f = issue.fields ?? {};
-  return {
-    key: issue.key,
-    summary: f.summary ?? '',
-    typeName: typeOf(issue),
-    statusName: statusOf(issue),
-    project: f.project?.name ?? '',
-    fields: [
-      ['Planned release', releaseOf(issue, settings)],
-      ['Priority', f.priority?.name],
-      ['Assignee', f.assignee?.displayName ?? 'Unassigned'],
-      ['Reporter', f.reporter?.displayName],
-      ['Created', f.created, 'date'],
-      ['Updated', f.updated, 'date'],
-      ['Resolved', f.resolutiondate, 'date'],
-      ['Resolution', f.resolution?.name],
-      ['Fix versions', names(f.fixVersions)],
-      ['Components', names(f.components)],
-      ['Labels', (f.labels ?? []).join(', ')],
-      ...customFields.filter((c) => c.id !== settings.plannedReleaseField).map((c) => [c.name, customCell(f[c.id])]),
-    ]
-      .filter(([, value]) => value)
-      .map(([label, value, kind]) => ({ label, value, kind: kind ?? null })),
-    description: f.description ? adfToText(f.description).trim().slice(0, MAX_DESCRIPTION) : '',
-    comments: visibleComments(comments),
-    url: openInJira ? `/browse/${issue.key}` : null,
   };
 }

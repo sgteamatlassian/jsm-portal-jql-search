@@ -1899,7 +1899,6 @@ async function getCallerAccess(req, viewingAs = null, knownOrgNames = null) {
 // "Linked Requests" panel on portal requests (src/panel.js).
 registerPanel(resolver, {
   getCallerAccess,
-  getChartContext,
   handle,
   UserFacingError,
   readJson,

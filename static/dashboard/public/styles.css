@@ -177,3 +177,9 @@ html, body, #root { width: 100%; box-sizing: border-box; }
 /* User menu launcher (opens the fullscreen modal) */
 .launcher { display: flex; flex-direction: column; gap: 12px; align-items: center; justify-content: center; min-height: 200px; }
 .launcher .msg { margin: 0; }
+/* Linked Requests panel on a portal request (panel.jsx) */
+.panel section { margin-bottom: 12px; }
+.panel h3 { margin-top: 0; }
+.panel table { width: 100%; }
+.panel p { margin: 4px 0; }
+.msg strong { display: block; }

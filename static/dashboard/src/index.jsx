@@ -7,8 +7,10 @@ import { DetailView } from './detail';
 import { DashboardEditor, DEFAULT_COLUMNS } from './editor';
 import { TableGadget } from './table';
 import { FilterBar } from './filters';
+import { LinkedRequestsPanel } from './panel';
 
-// Custom UI "Reporting" (portal user menu, opened as a fullscreen modal).
+// Custom UI "Reporting" (portal user menu, opened as a fullscreen modal). The same resource is also the
+// "Linked Requests" panel on a portal request (panel.jsx) and the ticket view that panel opens (TicketOnly).
 // Everything is a dashboard: "Quick search" is a built-in one-table dashboard with saved filters.
 // Dashboards hold gadgets with their own JQL copies; every gadget runs with the viewer's own scope
 // on the server (tableData / chartData / issueDetail), so a shared dashboard never shows more than
@@ -346,6 +348,16 @@ function Launcher() {
   );
 }
 
+/** One ticket in the read-only view, opened from the Linked Requests panel as a fullscreen modal. */
+function TicketOnly({ ticketKey }) {
+  const [key, setKey] = useState(ticketKey);
+  // Back returns from a linked ticket to the one that was opened, and from there closes the modal.
+  const back = () => (key !== ticketKey ? setKey(ticketKey) : view.close().catch(() => {}));
+  return <DetailView ticketKey={key} viewAs="" onClose={back} onDetail={setKey} />;
+}
+
+const PANEL_MODULE_KEY = 'linked-requests-panel';
+
 function App() {
   const [ctx, setCtx] = useState(null);
   useEffect(() => {
@@ -353,7 +365,14 @@ function App() {
     view.getContext().then(setCtx, () => setCtx({}));
   }, []);
   if (!ctx) return null;
-  return ctx.extension?.modal?.fullscreen ? <Reporting /> : <Launcher />;
+  // A modal keeps the module of whatever opened it, so what the modal was opened for is checked first.
+  const ext = ctx.extension ?? {};
+  if (ext.modal?.ticket) return <TicketOnly ticketKey={String(ext.modal.ticket)} />;
+  if (ext.modal?.fullscreen) return <Reporting />;
+  if (ctx.moduleKey === PANEL_MODULE_KEY || String(ext.type ?? '').endsWith('portalRequestDetailPanel')) {
+    return <LinkedRequestsPanel requestKey={ext.request?.key} />;
+  }
+  return <Launcher />;
 }
 
 createRoot(document.getElementById('root')).render(<App />);
