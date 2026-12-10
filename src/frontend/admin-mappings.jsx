@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Expand } from './expand';
 import {
   Box,
   Button,
@@ -126,8 +127,7 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
   };
 
   return (
-    <Stack space="space.200">
-      <Heading size="small">Organization → dedicated user</Heading>
+    <Expand title="Organization → dedicated user" note={dirty && 'Unsaved changes'} space="space.200">
       <Text>
         Give an organization a dedicated Jira user (for example portal-acme@yourcompany.com). Control what it may
         see with normal Jira permissions: name the user in Browse Projects (directly, or as an individual member of
@@ -279,7 +279,7 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
           <Text>{msg.text}</Text>
         </SectionMessage>
       )}
-    </Stack>
+    </Expand>
   );
 }
 
@@ -307,8 +307,7 @@ export function DashboardsSection({ call }) {
   ];
 
   return (
-    <Stack space="space.100">
-      <Heading size="small">Shared dashboards</Heading>
+    <Expand title="Shared dashboards">
       <Text>
         Recommended dashboards are created by Jira admins in the portal (user menu → Reporting → New dashboard →
         share as "Recommended"). Published dashboards come from author organizations. Deleting removes them for everyone.
@@ -360,6 +359,6 @@ export function DashboardsSection({ call }) {
         }))}
         emptyView="No shared dashboards yet."
       />
-    </Stack>
+    </Expand>
   );
 }

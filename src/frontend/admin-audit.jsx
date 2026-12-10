@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Button, DynamicTable, Heading, Inline, Label, SectionMessage, Select, Stack, Text } from '@forge/react';
+import { Button, DynamicTable, Inline, Label, SectionMessage, Select, Stack, Text } from '@forge/react';
+import { Expand } from './expand';
 
 const ALL = { value: '', label: 'All organizations' };
 const HEAD = { cells: ['Time', 'Organization', 'Account', 'Access', 'Action', 'Ticket / search', 'Result'].map((c) => ({ key: c, content: c })) };
@@ -35,8 +36,7 @@ export function AuditSection({ call, orgNames, needOrgs }) {
   }));
 
   return (
-    <Stack space="space.100">
-      <Heading size="small">Access log</Heading>
+    <Expand title="Access log">
       <Text>
         Who accessed what through an organization's dedicated user, and every change to the dedicated users. Entries
         are kept for 30 days and never contain tokens or email addresses. The same lines are in the app log ("AUDIT access").
@@ -68,6 +68,6 @@ export function AuditSection({ call, orgNames, needOrgs }) {
       )}
       {log && <DynamicTable head={HEAD} rows={rows} rowsPerPage={20} emptyView="No entries." />}
       {log?.truncated && <Text>Only the newest entries are shown.</Text>}
-    </Stack>
+    </Expand>
   );
 }

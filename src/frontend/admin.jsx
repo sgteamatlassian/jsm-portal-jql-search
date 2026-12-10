@@ -19,6 +19,7 @@ import { describeGadget, GadgetListEditor } from './gadgets';
 import { DashboardsSection, MappingsSection } from './admin-mappings';
 import { PanelSection } from './admin-panel';
 import { AuditSection } from './admin-audit';
+import { Expand } from './expand';
 
 const call = (fn, payload) =>
   invoke(fn, payload).catch(() => ({ error: 'Something went wrong. Please try again.' }));
@@ -248,8 +249,7 @@ const App = () => {
 
       <DashboardsSection call={call} />
 
-      <Stack space="space.100">
-        <Heading size="small">Published filters</Heading>
+      <Expand title="Published filters">
         <Text>Filters published by author organizations. Deleting removes them for all target organizations.</Text>
         <DynamicTable
           head={{
@@ -290,10 +290,9 @@ const App = () => {
           }))}
           emptyView="Nothing published yet."
         />
-      </Stack>
+      </Expand>
 
-      <Stack space="space.100">
-        <Heading size="small">Approved fields (charts and table columns)</Heading>
+      <Expand title="Approved fields (charts and table columns)">
         <Text>
           Customers can group charts by the standard fields and show the standard columns (status, priority, dates,
           assignee, fix versions, components, labels, links, …). Custom fields added here can also be used for charts,
@@ -309,10 +308,9 @@ const App = () => {
           onFocus={loadCustomFields}
           onChange={(values) => change(() => setChartFieldIds((values ?? []).map((v) => v.value)))}
         />
-      </Stack>
+      </Expand>
 
-      <Stack space="space.100">
-        <Heading size="small">Preset filters</Heading>
+      <Expand title="Preset filters">
         <Text>
           Presets appear for customers under "Recommended". Limit a preset to organizations, or leave it empty for
           everyone.
@@ -395,7 +393,7 @@ const App = () => {
             </Stack>
           </Box>
         )}
-      </Stack>
+      </Expand>
 
       <Inline space="space.100" alignBlock="center">
         <Button appearance="primary" onClick={save} isDisabled={saving}>

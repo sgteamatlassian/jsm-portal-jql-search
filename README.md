@@ -47,6 +47,11 @@ the small modal shows an error and an "Open Reporting" button. Tables scroll sid
 |---|---|
 | Jira settings → Apps → "Portal JQL search" | `jira:adminPage` (searchable projects, organization mappings, linked requests panel, approved fields, preset filters, shared dashboards) |
 
+On the admin page, "Searchable service projects", "Author organizations" and the main Save are always visible. The
+other seven sections (Organization → dedicated user, Access log, Linked requests panel, Shared dashboards, Published
+filters, Approved fields, Preset filters) are collapsible and closed when the page loads (`src/frontend/expand.jsx`).
+Closing a section keeps its unsaved input; sections with their own Save show "Unsaved changes" next to the title.
+
 ## Visibility rule (enforced in the backend, `src/index.js` + `src/lib/jql.js`)
 
 1. The caller's organization **memberships** are looked up:

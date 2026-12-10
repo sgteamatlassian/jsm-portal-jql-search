@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Button, Heading, Inline, Label, SectionMessage, Select, Stack, Text, Textfield } from '@forge/react';
+import { Button, Inline, Label, SectionMessage, Select, Stack, Text, Textfield } from '@forge/react';
+import { Expand } from './expand';
 
 /**
  * Admin: settings of the "Linked Requests" panel on portal requests (own Save button, saved via
@@ -47,8 +48,7 @@ export function PanelSection({ call, initial, projectOptions, customFields, load
     (panel.serviceProjectKey ? { value: panel.serviceProjectKey, label: `${panel.serviceProjectKey} (not a service project here)` } : null);
 
   return (
-    <Stack space="space.100">
-      <Heading size="small">Linked requests panel</Heading>
+    <Expand title="Linked requests panel" note={dirty && 'Unsaved changes'}>
       <Text>
         Shown on every portal request: linked PR and IR tickets of requests in the service project below, plus the
         request's attachments. Linked PRs are read with the access of the customer's organization (its dedicated user,
@@ -93,6 +93,6 @@ export function PanelSection({ call, initial, projectOptions, customFields, load
           <Text>{msg.error}</Text>
         </SectionMessage>
       )}
-    </Stack>
+    </Expand>
   );
 }
