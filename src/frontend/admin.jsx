@@ -186,17 +186,16 @@ const App = () => {
     <Stack space="space.300">
       <SectionMessage appearance="information">
         <Text>
-          Customers of an organization with a dedicated user (below) search with that user's Jira access: its
-          project permissions and issue security levels decide what they see. Customers of all other organizations
-          can run JQL against the projects selected below and only see tickets whose issue security level name
-          exactly matches the name of one of their JSM organizations; tickets without a security level are never
-          shown to them. Filters, dashboards and presets never widen this: whoever opens them runs every query
-          with their own access.
+          Portal customers can run JQL against the projects selected below. There they only see tickets whose
+          issue security level name exactly matches the name of one of their JSM organizations; tickets without a
+          security level are never shown. Customers of an organization with a dedicated user (below) additionally
+          see every ticket that user can see in Jira. Filters, dashboards and presets never widen this: whoever
+          opens them runs every query with their own access.
         </Text>
       </SectionMessage>
 
       <Stack space="space.050">
-        <Label labelFor="projects">Searchable service projects (organizations without a dedicated user; portal links)</Label>
+        <Label labelFor="projects">Searchable service projects</Label>
         <Select
           inputId="projects"
           isMulti

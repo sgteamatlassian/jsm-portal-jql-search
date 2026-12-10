@@ -46,12 +46,11 @@ test('author organizations cannot get a dedicated user', () => {
   assert.equal(normaliseOrgMappings([{ org: 'Acme', email: 'a@b.co', token: 't' }], ctx).length, 1);
 });
 
-test('check access warns about a missing own level and levels of other organizations', () => {
+test('check access warns about levels of other organizations, not about a missing own level', () => {
   const allOrgNames = ['Acme', 'Globex', 'SG'];
   assert.deepEqual(mappingWarnings({ org: 'Acme', projectLevels: [{ key: 'PR', levels: ['Acme', 'Public'] }], allOrgNames }), []);
-  const missing = mappingWarnings({ org: 'Acme', projectLevels: [{ key: 'PR', levels: [] }], allOrgNames });
-  assert.equal(missing.length, 1);
-  assert.match(missing[0], /cannot see a security level named "Acme"/);
+  // The own level is on the service project, which the dedicated user does not need to browse.
+  assert.deepEqual(mappingWarnings({ org: 'Acme', projectLevels: [{ key: 'PR', levels: [] }], allOrgNames }), []);
   const others = mappingWarnings({ org: 'Acme', projectLevels: [{ key: 'PR', levels: ['Acme'] }, { key: 'X', levels: ['Globex'] }], allOrgNames });
   assert.equal(others.length, 1);
   assert.match(others[0], /1 other organization\(s\): "Globex"/);

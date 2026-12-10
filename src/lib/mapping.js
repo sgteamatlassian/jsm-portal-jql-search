@@ -1,13 +1,17 @@
 // Organization → dedicated Jira user mappings (admin). Pure helpers, no Forge imports, unit-testable.
 //
 // An admin can give an organization a dedicated Jira user (for example "portal-acme@…"). Its normal Jira
-// permissions (project roles / permission schemes and issue security levels) decide what the organization's
-// customers can see: the app runs their searches signed in as that user (lib/access.js, src/read-user.js).
-// Organizations without one keep the classic rule (service projects + level named like the organization).
+// permissions (project roles / permission schemes and issue security levels) decide which tickets outside the
+// service projects the organization's customers can see. The dedicated user needs no access to the service
+// projects: the organization's own requests always come from the classic rule (service projects + level named
+// like the organization). The app signs in as that user to read which projects it can browse and, per project,
+// which security levels it can see. Those become extra scope rules ("grants") on top of the classic rule, so
+// one search (run as the app) covers both. Every ticket found through a grant is then checked against Jira
+// as the dedicated user before it is shown (src/index.js verifyAsReadUser).
 import { matchingLevelNames } from './jql.js';
 
 export const MAX_MAPPINGS = 300;
-/** Projects listed per dedicated user by "Check access"; more than this is cut off. */
+/** Projects read per dedicated user; more than this is cut off (and logged). */
 export const MAX_GRANT_PROJECTS = 200;
 const MAX_EMAIL = 254;
 const MAX_TOKEN = 1000;
@@ -52,15 +56,13 @@ export function normaliseOrgMappings(mappings, { knownOrgNames, existing = [], a
 
 /**
  * Problems with what an organization's dedicated user can see (admin "Check access").
- * Security levels are named like organizations, so the user should see the level of its own organization
- * and no level of another one. projectLevels = [{ key, levels }].
+ * Security levels are named like organizations, so the user should see no level of another organization.
+ * (Its own organization's level is not expected: that level is on the service project, which the user
+ * does not need to browse.) projectLevels = [{ key, levels }].
  */
 export function mappingWarnings({ org, projectLevels, allOrgNames }) {
   const levels = new Set((projectLevels ?? []).flatMap((p) => p.levels ?? []));
   const warnings = [];
-  if (!levels.has(org)) {
-    warnings.push(`The dedicated user cannot see a security level named "${org}", so tickets with that level stay hidden.`);
-  }
   const others = [...new Set(allOrgNames ?? [])].filter((o) => o !== org && levels.has(o)).sort();
   if (others.length) {
     const shown = others.slice(0, 10).map((o) => `"${o}"`).join(', ');
@@ -73,14 +75,44 @@ export function mappingWarnings({ org, projectLevels, allOrgNames }) {
 }
 
 /**
- * Visibility rule for organizations WITHOUT a dedicated user (the classic rule): the admin-selected service
- * projects, security level named like one of the organizations. Returns [{ projectKeys, levelNames }],
- * empty when nothing is visible.
+ * Turn what a dedicated user can browse into scope rules:
+ * projectLevels = [{ key, levels: [security level names the user can see] }].
+ * In each project the user sees tickets without a security level plus tickets with one of its levels.
+ * Projects with the same level list share one rule (shorter JQL).
  */
-export function buildScopeRules({ orgs, baseProjectKeys, allLevelNames }) {
-  const levelNames = matchingLevelNames(orgs, allLevelNames).sort();
-  const projectKeys = [...new Set(baseProjectKeys ?? [])].sort();
-  return projectKeys.length && levelNames.length ? [{ projectKeys, levelNames }] : [];
+export function grantsFromPermissions(projectLevels) {
+  const byLevels = new Map();
+  for (const p of projectLevels ?? []) {
+    if (!p?.key) continue;
+    const levels = [...new Set(p.levels ?? [])].sort();
+    const k = JSON.stringify(levels);
+    if (!byLevels.has(k)) byLevels.set(k, { projectKeys: [], levelNames: levels, allowNoLevel: true });
+    byLevels.get(k).projectKeys.push(p.key);
+  }
+  return [...byLevels.values()].map((r) => ({ ...r, projectKeys: [...new Set(r.projectKeys)].sort() }));
+}
+
+/**
+ * Visibility rules for a set of (effective) organizations:
+ *  - base rule: admin-selected service projects, security level = one of the organizations
+ *  - the grants of the dedicated users of those organizations (grantsByOrg: { org: rules })
+ * Rules with the same level list are merged. Returns [{ projectKeys, levelNames, allowNoLevel? }].
+ */
+export function buildScopeRules({ orgs, baseProjectKeys, allLevelNames, grantsByOrg = {} }) {
+  const merged = new Map();
+  const add = ({ projectKeys, levelNames, allowNoLevel = false }) => {
+    if (!projectKeys?.length || (!levelNames?.length && !allowNoLevel)) return;
+    const k = JSON.stringify([levelNames, allowNoLevel]);
+    if (!merged.has(k)) merged.set(k, { projectKeys: new Set(), levelNames, allowNoLevel });
+    projectKeys.forEach((p) => merged.get(k).projectKeys.add(p));
+  };
+  add({ projectKeys: baseProjectKeys ?? [], levelNames: matchingLevelNames(orgs, allLevelNames) });
+  for (const org of orgs) for (const g of grantsByOrg[org] ?? []) add(g);
+  return [...merged.values()].map((r) => ({
+    projectKeys: [...r.projectKeys].sort(),
+    levelNames: [...r.levelNames].sort(),
+    ...(r.allowNoLevel ? { allowNoLevel: true } : {}),
+  }));
 }
 
 /** All project keys a scope can reach (for portal links, icons, info texts). */

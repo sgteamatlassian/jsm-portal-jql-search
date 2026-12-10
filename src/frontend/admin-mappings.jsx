@@ -31,8 +31,8 @@ function GrantList({ check }) {
       <Stack space="space.050">
         <Text>
           {check.projects.length
-            ? `The dedicated user can browse ${check.projects.length} project(s). Customers of this organization see these tickets (without a security level, or with one of the listed levels):`
-            : 'The dedicated user cannot browse any project, so customers of this organization see no tickets.'}
+            ? `The dedicated user can browse ${check.projects.length} project(s). Customers of this organization also see these tickets (without a security level, or with one of the listed levels):`
+            : 'The dedicated user cannot browse any project, so customers of this organization only see their own requests.'}
         </Text>
         {check.projects.map((p) => (
           <Text key={p.key}>
@@ -120,16 +120,17 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
       <Text>
         Give an organization a dedicated Jira user (for example portal-acme@yourcompany.com). Control what it may
         see with normal Jira permissions: project roles or permission schemes (Browse projects) and issue security
-        levels. Customers of the organization then see exactly what that user can see, in search, filters,
-        dashboards, links and the Linked Requests panel, whether or not they have a Jira license. The user also
-        needs Browse permission on the service project and membership in the organization's security level, or the
-        organization's own requests are missing from Reporting. Tickets without a portal page open in a read-only
-        view inside the app. Author organizations (e.g. SG) don't get a dedicated user.
+        levels. Customers of the organization then see every ticket that user can see, on top of their own
+        requests, in search, filters, dashboards, links and the Linked Requests panel, whether or not they have a
+        Jira license. The user needs no access to the service project: the organization's own requests are found
+        through their security level. Tickets without a portal page open in a read-only view inside the app.
+        Author organizations (e.g. SG) don't get a dedicated user.
       </Text>
       <Text>
         Create an API token while logged in as the dedicated user (id.atlassian.com → Security → API tokens). The
-        token is kept in the app's secret storage and is never shown again. Changes to the user's permissions apply
-        within a minute. If the token stops working, the organization's customers get an error until it is replaced.
+        token is kept in the app's secret storage and is never shown again. Access taken away from the user applies
+        within a minute, new access within 10 minutes. If the token stops working, the organization's customers get
+        an error until it is replaced.
       </Text>
 
       <DynamicTable
