@@ -17,6 +17,7 @@ import ForgeReconciler, {
 import { invoke } from '@forge/bridge';
 import { describeGadget, GadgetListEditor } from './gadgets';
 import { DashboardsSection, MappingsSection } from './admin-mappings';
+import { PanelSection } from './admin-panel';
 
 const call = (fn, payload) =>
   invoke(fn, payload).catch(() => ({ error: 'Something went wrong. Please try again.' }));
@@ -42,6 +43,7 @@ const App = () => {
   const [chartFieldNames, setChartFieldNames] = useState({}); // id -> name (from saved config)
   const [customFields, setCustomFields] = useState(null); // loaded on demand
   const [mappingConfig, setMappingConfig] = useState(null); // { orgMappings }
+  const [panelSettings, setPanelSettings] = useState(null);
 
   useEffect(() => {
     call('getAdminConfig').then((res) => {
@@ -53,6 +55,7 @@ const App = () => {
       setAuthorOrgs(res.config.authorOrgs ?? []);
       setPublished(res.published ?? []);
       setMappingConfig({ orgMappings: res.config.orgMappings ?? [] });
+      setPanelSettings(res.config.panel);
       setChartFieldIds(res.config.chartFields.map((c) => c.id));
       setChartFieldNames(Object.fromEntries(res.config.chartFields.map((c) => [c.id, c.name])));
     });
@@ -225,6 +228,16 @@ const App = () => {
           initialMappings={mappingConfig.orgMappings}
           orgNames={orgNames}
           needOrgs={() => setWantOrgs(true)}
+        />
+      )}
+
+      {panelSettings && (
+        <PanelSection
+          call={call}
+          initial={panelSettings}
+          projectOptions={projectOptions}
+          customFields={customFields}
+          loadCustomFields={loadCustomFields}
         />
       )}
 

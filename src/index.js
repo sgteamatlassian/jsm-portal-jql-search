@@ -58,6 +58,8 @@ import {
   publishedFor,
   shareModeOf,
 } from './lib/publishing.js';
+import { panelSettingsOf } from './lib/panel.js';
+import { registerPanel } from './panel.js';
 
 const ADMIN_MODULE_KEY = 'jql-portal-admin';
 const CONFIG_KEY = 'config';
@@ -796,6 +798,7 @@ resolver.define(
         chartFields: config.chartFields ?? [],
         authorOrgs: authorOrgsOf(config),
         orgMappings: dedicatedMappings(config).map(publicMapping),
+        panel: panelSettingsOf(config),
       },
       published: (published ?? []).map((p) => ({
         id: p.id,
@@ -1530,5 +1533,17 @@ resolver.define(
     return { ok: true };
   }),
 );
+
+// "Linked Requests" panel on portal requests (src/panel.js).
+registerPanel(resolver, {
+  handle,
+  UserFacingError,
+  readJson,
+  getConfig,
+  assertJiraAdmin,
+  getServiceDesks,
+  getCustomFields,
+  CONFIG_KEY,
+});
 
 export const handler = resolver.getDefinitions();

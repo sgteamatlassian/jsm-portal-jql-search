@@ -9,12 +9,13 @@ the name of one of the customer's JSM organizations**. Clicking a key opens the 
 
 ## Where it appears
 
-Everything is in one place: **"Reporting"** in the portal user menu (Custom UI, `static/dashboard`). Nothing is
-added to the help center page itself.
+Reporting is in one place: **"Reporting"** in the portal user menu (Custom UI, `static/dashboard`). Nothing is
+added to the help center page itself. Each portal request also has a **"Linked Requests"** panel (see below).
 
 | Location | Module |
 |---|---|
 | Portal user menu (avatar, top right) → **"Reporting"** (fullscreen modal) | `jiraServiceManagement:portalUserMenuAction` (`jql-portal-menu`, `viewportSize: xlarge`) |
+| Portal request → **"Linked Requests"** panel | `jiraServiceManagement:portalRequestDetailPanel` (`linked-requests-panel`, UI Kit) |
 
 **Everything is a dashboard.** The dashboard picker starts with the built-in **Quick search** dashboard: one
 "Filter results" table plus the saved-filter bar (pick a filter or type JQL → Search; *Save as filter*,
@@ -42,7 +43,7 @@ the small modal shows an error and an "Open Reporting" button. Tables scroll sid
 
 | Location | Module |
 |---|---|
-| Jira settings → Apps → "Portal JQL search" | `jira:adminPage` (searchable projects, organization mappings, approved fields, preset filters, shared dashboards) |
+| Jira settings → Apps → "Portal JQL search" | `jira:adminPage` (searchable projects, organization mappings, linked requests panel, approved fields, preset filters, shared dashboards) |
 
 ## Visibility rule (enforced in the backend, `src/index.js` + `src/lib/jql.js`)
 
@@ -61,6 +62,31 @@ the small modal shows an error and an "Open Reporting" button. Tables scroll sid
 5. Every returned issue is checked again (project + security level) before it's sent to the browser.
 
 No org/level match → nothing is visible. Tickets without a security level are never shown, not even to their reporter.
+
+## Linked Requests panel (portal request)
+
+Moved here from `scigames-jira-extensions` (branch `feature/linked-requests-panel`, **not deployed yet**). It shows
+linked PR tickets (key, status, release), linked IR tickets (key, status) and the request's attachments.
+The rules are the same as before the move (`src/lib/panel.js`, tested in `test/panel.test.js`; Jira calls in `src/panel.js`):
+
+- Linked tickets show only for requests of the configured service project. Attachments always show.
+- PR and IR rows include links in both directions.
+- A PR is listed when it is linked **outward** and has no or a public security level, or linked **inward** and has
+  no security level. The "Linked PR" section shows as soon as any PR is linked, even if none is listed.
+- The "Linked IR" section shows only when at least one outward IR exists.
+- Keys link to `/browse/<key>`, which only licensed users can open.
+
+New with the move:
+
+- **Request check.** Before anything is read, the backend asks JSM **as the calling user** whether they can open
+  the request (`/rest/servicedeskapi/request/<key>`). If not, the panel shows "Access denied." The request key
+  comes from the platform's context when it has one, otherwise from the browser. Everything else is still read as the app.
+- **Settings on the admin page** ("Linked requests panel", own Save button; stored as `config.panel`): service
+  project, PR and IR work type names, planned-release field, security level names treated as "no security level"
+  and public level names. Defaults: `SGSD`, `PR`, `IR`, `None`, `Public`. The planned-release field has no default
+  (its ID differs per site); until an admin picks one, the Release column is left out.
+
+There is no organization check yet: the panel does not use the dedicated users below. That is the next phase.
 
 ## Organization → dedicated user (admin)
 
@@ -242,8 +268,9 @@ npm test
 These unit tests cover the JQL wrapper, escaping, break-out attempts, exact level matching, the post-filter,
 filter validation, preset visibility by org, merging of shared filters, chart aggregation (grouping,
 "Other" folding, custom field value shapes, stacked counts, time buckets, gadget validation), organization
-mappings (level rule vs whole project, other orgs' mappings never apply, multi-rule JQL) and dashboard
-validation (columns, sort whitelist, JQL copies, limits).
+mappings (level rule vs whole project, other orgs' mappings never apply, multi-rule JQL), dashboard
+validation (columns, sort whitelist, JQL copies, limits) and the Linked Requests panel (link directions, PR and
+IR rules, settings validation).
 
 ## Verify on the dev site
 
@@ -294,6 +321,9 @@ validation (columns, sort whitelist, JQL copies, limits).
       modal open. Not yet checked as a portal-only customer or with real data on that site.
 - [x] Dedicated user mapping (2026-12-02, v3.0.0): admin form renders; saving with a fake token reached the site
       with Basic auth and was refused ("Jira rejected the email or API token"); nothing stored.
+- [ ] Linked Requests panel (moved in, never deployed from this repo): renders on a portal request for a customer and
+      for a licensed user; the same rows as the former panel; "Access denied." for a request the caller can't open;
+      panel settings save on the admin page and the Release column appears once a field is picked.
 - [ ] Dedicated user with a real API token: Check access lists its projects/levels; a customer of that org sees
       the extra tickets; revoking the token removes them within 2–10 minutes.
 - [ ] Inline ticket view with ← Back (needs a dedicated user mapping), Update filter, filter charts below the table.
