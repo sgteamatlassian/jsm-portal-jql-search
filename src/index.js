@@ -27,7 +27,6 @@ import {
 } from './lib/charts.js';
 import {
   buildScopeRules,
-  grantsFromPermissions,
   MappingInputError,
   mappingWarnings,
   MAX_GRANT_PROJECTS,
@@ -61,9 +60,10 @@ import {
 } from './lib/publishing.js';
 import { panelSettingsOf } from './lib/panel.js';
 import { registerPanel } from './panel.js';
-import { requestWithToken as getAsDedicatedUser, tokenKey } from './read-user.js';
+import { ReadUserError, requestAsReadUser, requestWithToken as getAsDedicatedUser, tokenKey } from './read-user.js';
 import { audit, readAudit } from './audit.js';
-import { resolveAccess } from './lib/access.js';
+import { MODE, READ_USER_FAILED_MESSAGE, resolveAccess } from './lib/access.js';
+import { MAX_COMMENTS, visibleComments } from './lib/panel.js';
 
 const ADMIN_MODULE_KEY = 'jql-portal-admin';
 const CONFIG_KEY = 'config';
@@ -80,6 +80,8 @@ const REQUEST_TYPE_FIELD_TYPE = 'com.atlassian.servicedesk:vp-origin';
 // ---------------------------------------------------------------------------
 
 class UserFacingError extends Error {}
+/** An organization's dedicated user could not be used. There is no fallback to other access. */
+class ReadUserFailedError extends UserFacingError {}
 
 const cache = new Map();
 async function cached(key, loader) {
@@ -337,34 +339,93 @@ async function resolveOrgs(accountId, viewAs, what) {
   return { ...result, callerOrgNames, isAuthor: isAuthor(callerOrgNames, authorOrgs) };
 }
 
-async function getScope(accountId, viewAs, what = 'search') {
+async function getScope(req, viewAs, what = 'search', target = null) {
+  const { accountId } = req.context;
   if (!accountId) throw new UserFacingError('Please log in to search.');
   const config = await getConfig();
   const { projectKeys = [] } = config;
-  const orgMappings = dedicatedMappings(config);
-  if (!projectKeys.length && !orgMappings.length) {
+  if (!projectKeys.length && !dedicatedMappings(config).length) {
     throw new UserFacingError('Search is not configured yet. Please contact your administrator.');
   }
-  const [{ orgs }, allLevels] = await Promise.all([resolveOrgs(accountId, viewAs, what), getAllSecurityLevelNames()]);
-  // Only the dedicated users of the effective organizations are consulted.
-  const mine = orgMappings.filter((m) => orgs.includes(m.org));
-  const grantsByOrg = Object.fromEntries(await Promise.all(mine.map(async (m) => [m.org, (await getGrants(m)).grants])));
-  const rules = buildScopeRules({ orgs, baseProjectKeys: projectKeys, allLevelNames: allLevels, grantsByOrg });
+  const { orgs, viewingAs, callerOrgNames } = await resolveOrgs(accountId, viewAs, what);
+  const { access, mapping } = await getCallerAccess(req, viewingAs, callerOrgNames);
+  if (access.mode === MODE.READ_USER) {
+    // The organization has a dedicated user: everything runs signed in as that user, and Jira's permissions
+    // and security levels are the only limit.
+    const entry = { accountId, org: access.org, mode: access.mode, action: what, target };
+    await audit(entry);
+    return { readUser: true, mapping, auditEntry: entry };
+  }
+  // No dedicated user (or an author's own access): the classic rule, run as the app.
+  const rules = buildScopeRules({ orgs, baseProjectKeys: projectKeys, allLevelNames: await getAllSecurityLevelNames() });
   console.info(`scope: ${orgs.length} org(s), ${rules.length} rule(s), ${scopeProjectKeys(rules).length} project(s)`);
   return { rules };
 }
 
-/** One page of a JQL search run as the app. Jira 400s become user-facing errors. */
-async function searchPage(jql, fields, maxResults, nextPageToken) {
+const READ_CACHE_TTL_MS = 60 * 1000;
+const READ_CACHE_MAX = 200;
+const readCache = new Map(); // same call by the same dedicated user within a minute (this instance only)
+
+/**
+ * A Jira call signed in as the scope's dedicated user. Customers of one organization share that user and its
+ * rate limit, so identical calls are reused for a minute. If the user cannot be used (token rejected or
+ * missing, Jira error) the request fails with a message; 400 and 404 are about the query or ticket and are
+ * passed on as ReadUserError.
+ */
+async function asReadUser(scope, path, options) {
+  const { mapping } = scope;
+  const key = JSON.stringify([mapping.id, mapping.email, options?.method ?? 'GET', path, options?.body ?? null]);
+  const hit = readCache.get(key);
+  if (hit && hit.expires > Date.now()) return hit.value;
+  let value;
+  try {
+    value = await requestAsReadUser(mapping, path, options);
+  } catch (e) {
+    if (!(e instanceof ReadUserError)) throw e;
+    if (e.kind === 'other' && (e.status === 400 || e.status === 404)) throw e;
+    console.error(`dedicated user of ${mapping.org} failed: ${e.message}`);
+    await audit({ ...scope.auditEntry, result: 'error', detail: `${e.kind}${e.status ? ` HTTP ${e.status}` : ''}` });
+    throw new ReadUserFailedError(READ_USER_FAILED_MESSAGE);
+  }
+  if (readCache.size >= READ_CACHE_MAX) readCache.clear();
+  readCache.set(key, { value, expires: Date.now() + READ_CACHE_TTL_MS });
+  return value;
+}
+
+/** Jira's error messages from a 400 response body (object or JSON text). */
+function jiraErrorText(body) {
+  let data = body;
+  if (typeof body === 'string') {
+    try {
+      data = JSON.parse(body);
+    } catch {
+      return '';
+    }
+  }
+  return [...(data?.errorMessages ?? []), ...Object.values(data?.errors ?? {})].join(' ');
+}
+
+/**
+ * One page of a JQL search: as the scope's dedicated user if it has one, otherwise as the app.
+ * Jira 400s become user-facing errors.
+ */
+async function searchPage(jql, fields, maxResults, nextPageToken, scope) {
+  const body = { jql, fields, maxResults, ...(nextPageToken ? { nextPageToken } : {}) };
+  if (scope?.readUser) {
+    try {
+      return await asReadUser(scope, '/rest/api/3/search/jql', { method: 'POST', body });
+    } catch (e) {
+      if (e instanceof ReadUserError) throw new UserFacingError(jiraErrorText(e.body) || 'The JQL query is invalid.');
+      throw e;
+    }
+  }
   const res = await api.asApp().requestJira(route`/rest/api/3/search/jql`, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jql, fields, maxResults, ...(nextPageToken ? { nextPageToken } : {}) }),
+    body: JSON.stringify(body),
   });
   if (res.status === 400) {
-    const body = await res.json().catch(() => ({}));
-    const msg = [...(body.errorMessages ?? []), ...Object.values(body.errors ?? {})].join(' ');
-    throw new UserFacingError(msg || 'The JQL query is invalid.');
+    throw new UserFacingError(jiraErrorText(await res.json().catch(() => ({}))) || 'The JQL query is invalid.');
   }
   return readJson(res, 'Search');
 }
@@ -373,7 +434,7 @@ async function searchPage(jql, fields, maxResults, nextPageToken) {
 resolver.define('search', async (req) => {
   const { jql = '', nextPageToken } = req.payload ?? {};
   try {
-    const scope = await getScope(req.context.accountId, req.payload?.viewAs, 'search');
+    const scope = await getScope(req, req.payload?.viewAs, 'search', jql);
     const finalJql = buildRestrictedJql({ customerJql: jql, ...scope });
     if (!finalJql) {
       return { issues: [], nextPageToken: null, info: 'Your organization has no tickets available here.' };
@@ -383,7 +444,7 @@ resolver.define('search', async (req) => {
     const fields = ['summary', 'status', 'priority', 'reporter', 'created', 'updated', 'security', 'project', 'issuetype'];
     if (requestTypeField) fields.push(requestTypeField);
 
-    const result = await searchPage(finalJql, fields, PAGE_SIZE, nextPageToken);
+    const result = await searchPage(finalJql, fields, PAGE_SIZE, nextPageToken, scope);
     const [desks, baseUrl] = await Promise.all([getServiceDesks(), getBaseUrl()]);
     const deskByProject = new Map(desks.map((d) => [d.projectKey, d.id]));
 
@@ -530,7 +591,7 @@ async function fetchScopedIssues(finalJql, fields, scope) {
   let token;
   let more = true;
   while (more && issues.length < CHART_ISSUE_CAP) {
-    const page = await searchPage(finalJql, fields, Math.min(500, CHART_ISSUE_CAP - issues.length), token);
+    const page = await searchPage(finalJql, fields, Math.min(500, CHART_ISSUE_CAP - issues.length), token, scope);
     issues.push(...(page.issues ?? []));
     token = page.nextPageToken;
     more = !page.isLast && Boolean(token) && (page.issues ?? []).length > 0;
@@ -549,7 +610,7 @@ resolver.define(
     const { jql = '', field } = req.payload ?? {};
     const ctx = await getChartContext();
     if (!allowedFieldIds(ctx).includes(field)) throw new UserFacingError('This field is not available.');
-    const scope = await getScope(req.context.accountId, req.payload?.viewAs, 'field values');
+    const scope = await getScope(req, req.payload?.viewAs, 'field values', jql);
     const finalJql = buildRestrictedJql({ customerJql: jql, ...scope });
     if (!finalJql) return { values: [] };
     const { visible } = await fetchScopedIssues(finalJql, requiredFields([{ type: 'pie', field }], ctx), scope);
@@ -569,26 +630,13 @@ resolver.define(
     const gadgets = normaliseGadgets(req.payload?.gadgets, allowedFieldIds(ctx));
     if (!gadgets.length) return { gadgets: [], counted: 0, capped: false, total: 0 };
 
-    const scope = await getScope(req.context.accountId, req.payload?.viewAs, 'charts');
+    const scope = await getScope(req, req.payload?.viewAs, 'charts', jql);
     const finalJql = buildRestrictedJql({ customerJql: jql, ...scope });
     if (!finalJql) return { gadgets: [], counted: 0, capped: false, total: 0, info: 'Your organization has no tickets available here.' };
 
     const { visible, more } = await fetchScopedIssues(finalJql, requiredFields(gadgets, ctx), scope);
 
-    let total = visible.length;
-    if (more) {
-      try {
-        const res = await api.asApp().requestJira(route`/rest/api/3/search/approximate-count`, {
-          method: 'POST',
-          headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-          // buildRestrictedJql always appends " ORDER BY ..." last, so cut at the last occurrence.
-          body: JSON.stringify({ jql: finalJql.slice(0, finalJql.lastIndexOf(' ORDER BY ')) }),
-        });
-        total = (await readJson(res, 'Count')).count ?? total;
-      } catch (e) {
-        console.warn('approximate count failed', e.message);
-      }
-    }
+    const total = (more ? await approximateCount(finalJql, scope) : null) ?? visible.length;
 
     return {
       gadgets: gadgets.map((g) => computeGadget(g, visible, ctx)),
@@ -1186,6 +1234,16 @@ const names = (arr) => (arr ?? []).map((x) => x?.name).filter(Boolean);
 async function visibleKeys(keys, scope) {
   const clean = [...new Set(keys.filter((k) => ISSUE_KEY.test(k)))].slice(0, 100);
   if (!clean.length) return new Set();
+  if (scope?.readUser) {
+    // Jira leaves out the tickets the dedicated user cannot see (a "key in (…)" search would fail on them).
+    try {
+      const page = await asReadUser(scope, '/rest/api/3/issue/bulkfetch', { method: 'POST', body: { issueIdsOrKeys: clean, fields: ['project'] } });
+      return new Set((page?.issues ?? []).map((i) => i.key));
+    } catch (e) {
+      console.warn('link visibility check failed; hiding links', e?.message);
+      return new Set();
+    }
+  }
   const finalJql = buildRestrictedJql({ customerJql: `key in (${clean.join(', ')})`, ...scope });
   if (!finalJql) return new Set();
   try {
@@ -1221,17 +1279,42 @@ async function iconsFor(issues) {
   return Object.fromEntries(await Promise.all([...typeIcons].map(async ([id, url]) => [id, await getIconDataUri(url)])));
 }
 
-async function approximateCount(finalJql) {
+/** Approximate number of tickets for a restricted JQL (null if Jira does not answer). */
+async function approximateCount(finalJql, scope) {
+  // buildRestrictedJql always appends " ORDER BY ..." last, so cut at the last occurrence.
+  const body = { jql: finalJql.slice(0, finalJql.lastIndexOf(' ORDER BY ')) };
   try {
+    if (scope?.readUser) {
+      return (await asReadUser(scope, '/rest/api/3/search/approximate-count', { method: 'POST', body }))?.count ?? null;
+    }
     const res = await api.asApp().requestJira(route`/rest/api/3/search/approximate-count`, {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jql: finalJql.slice(0, finalJql.lastIndexOf(' ORDER BY ')) }),
+      body: JSON.stringify(body),
     });
     return (await readJson(res, 'Count')).count ?? null;
   } catch (e) {
     console.warn('approximate count failed', e.message);
     return null;
+  }
+}
+
+/** Comments customers may read on a ticket the scope already returned (see lib/panel.js visibleComments). */
+async function getComments(key, scope) {
+  try {
+    const data = scope?.readUser
+      ? await asReadUser(scope, `/rest/api/3/issue/${key}/comment?orderBy=-created&maxResults=${MAX_COMMENTS}`)
+      : await readJson(
+          await api.asApp().requestJira(route`/rest/api/3/issue/${key}/comment?orderBy=-created&maxResults=${MAX_COMMENTS}`, {
+            headers: { Accept: 'application/json' },
+          }),
+          'Load comments',
+        );
+    return visibleComments(data?.comments);
+  } catch (e) {
+    if (e instanceof ReadUserFailedError) throw e;
+    console.warn(`comments of ${key} could not be read: ${e.message}`);
+    return [];
   }
 }
 
@@ -1242,7 +1325,7 @@ resolver.define(
     const p = req.payload ?? {};
     const ctx = await getChartContext();
     const table = normaliseTable({ columns: p.columns, sort: p.sort, pageSize: p.pageSize }, ctx);
-    const scope = await getScope(req.context.accountId, p.viewAs, 'table');
+    const scope = await getScope(req, p.viewAs, 'table', p.jql ?? '');
     const finalJql = buildRestrictedJql({ customerJql: p.jql ?? '', ...scope, orderBy: orderByFor(table.sort, ctx) });
     const columnsMeta = availableColumns(ctx).filter((c) => table.columns.includes(c.id));
     const columns = table.columns.map((id) => columnsMeta.find((c) => c.id === id));
@@ -1250,8 +1333,8 @@ resolver.define(
 
     const token = typeof p.pageToken === 'string' && p.pageToken.length < 2000 ? p.pageToken : undefined;
     const [page, total] = await Promise.all([
-      searchPage(finalJql, tableFields(table.columns, ctx), table.pageSize, token),
-      token ? Promise.resolve(null) : approximateCount(finalJql),
+      searchPage(finalJql, tableFields(table.columns, ctx), table.pageSize, token, scope),
+      token ? Promise.resolve(null) : approximateCount(finalJql, scope),
     ]);
     const issues = (page.issues ?? []).filter((i) => isIssueVisible(i, scope));
     const wantLinks = table.columns.includes('links');
@@ -1289,7 +1372,7 @@ resolver.define(
     const key = String(req.payload?.key ?? '');
     if (!ISSUE_KEY.test(key)) throw new UserFacingError('Invalid ticket key.');
     const ctx = await getChartContext();
-    const scope = await getScope(req.context.accountId, req.payload?.viewAs, 'ticket detail');
+    const scope = await getScope(req, req.payload?.viewAs, 'ticket detail', key);
     const finalJql = buildRestrictedJql({ customerJql: `key = ${key}`, ...scope });
     const notFound = new UserFacingError('This ticket does not exist or you are not allowed to see it.');
     if (!finalJql) throw notFound;
@@ -1301,8 +1384,9 @@ resolver.define(
     ];
     let page;
     try {
-      page = await searchPage(finalJql, fields, 1);
+      page = await searchPage(finalJql, fields, 1, undefined, scope);
     } catch (e) {
+      if (e instanceof ReadUserFailedError) throw e;
       if (e instanceof UserFacingError) throw notFound; // e.g. key does not exist
       throw e;
     }
@@ -1310,9 +1394,15 @@ resolver.define(
     if (!issue) throw notFound;
     const f = issue.fields;
     const links = linkedIssues(issue);
-    const [visible, target, icons] = await Promise.all([visibleKeys(links.map((l) => l.key), scope), linkTargets(), iconsFor([issue])]);
+    const [visible, target, icons, comments] = await Promise.all([
+      visibleKeys(links.map((l) => l.key), scope),
+      linkTargets(),
+      iconsFor([issue]),
+      getComments(key, scope),
+    ]);
     return {
       key,
+      comments,
       ...target(key),
       summary: f.summary ?? '',
       type: { name: f.issuetype?.name ?? '', id: f.issuetype?.id ?? null },
@@ -1345,14 +1435,11 @@ resolver.define(
 // --- Organization → dedicated Jira user ------------------------------------
 //
 // The admin stores, per organization, a dedicated Jira user's email + API token. The token lives in Forge
-// secret storage (never in the config, never sent back to the browser). With it the app reads, AS THAT USER,
-// which projects the user can browse and which security levels it can see there; customers of the
-// organization then get those tickets on top of the classic rule. Searching itself still runs as the app,
-// so paging, sorting and totals stay exact. Results are cached for GRANT_TTL_MS.
+// secret storage (never in the config, never sent back to the browser). Searches, tables, charts and the
+// ticket view of that organization's customers run signed in AS THAT USER (getScope / asReadUser), so its
+// Jira permissions and security levels decide what they see. "Check access" lists what the user can browse.
 
-const GRANT_TTL_MS = 10 * 60 * 1000;
-const GRANT_ERROR_TTL_MS = 2 * 60 * 1000;
-const grantKey = (id) => `mapping-grants:${id}`;
+const grantKey = (id) => `mapping-grants:${id}`; // cache of an earlier version; still deleted on save
 
 /** Mappings in the current format (older project-based mappings are ignored). */
 const dedicatedMappings = (config) => (config.orgMappings ?? []).filter((m) => m?.id && m.org && m.email);
@@ -1387,37 +1474,22 @@ async function readUserPermissions(email, token) {
   return { projectLevels: out, truncated };
 }
 
-/**
- * Scope rules granted by a mapping's dedicated user, cached in KVS. Fails closed: if the token is missing
- * or rejected, the mapping grants nothing (the classic rule still applies) and the error is logged.
- */
-async function getGrants(mapping, { fresh = false } = {}) {
-  const now = Date.now();
-  if (!fresh) {
-    const hit = await kvs.get(grantKey(mapping.id));
-    if (hit && hit.email === mapping.email && hit.expires > now) return hit;
-  }
-  let entry;
+/** What a mapping's dedicated user can browse right now, or the reason it could not be read. */
+async function getGrants(mapping) {
+  const checked = new Date().toISOString();
   try {
     const token = await kvs.getSecret(tokenKey(mapping.id));
     if (!token) throw new Error(`No API token stored for the dedicated user of ${mapping.org}`);
     const { projectLevels, truncated } = await readUserPermissions(mapping.email, token);
-    const grants = grantsFromPermissions(projectLevels);
-    if (truncated) console.warn(`mapping ${mapping.org}: dedicated user can browse more than ${MAX_GRANT_PROJECTS} projects; cut off`);
-    entry = { email: mapping.email, grants, projectLevels, truncated, checked: new Date(now).toISOString(), expires: now + GRANT_TTL_MS };
+    return { projectLevels, truncated, checked };
   } catch (e) {
     console.error(`mapping ${mapping.org}: reading the dedicated user's permissions failed: ${e.message}`);
-    entry = {
-      email: mapping.email,
-      grants: [],
+    return {
       projectLevels: [],
       error: e.auth ? 'Jira rejected the email or API token.' : 'Reading the permissions failed (see the app log).',
-      checked: new Date(now).toISOString(),
-      expires: now + GRANT_ERROR_TTL_MS,
+      checked,
     };
   }
-  await kvs.set(grantKey(mapping.id), entry);
-  return entry;
 }
 
 const grantSummary = (g) => ({
@@ -1472,6 +1544,7 @@ resolver.define(
       if (!keep.has(m.id)) await kvs.deleteSecret(tokenKey(m.id));
     }
     for (const m of existing) await kvs.delete(grantKey(m.id));
+    readCache.clear();
     const orgMappings = saved.map(publicMapping);
     await kvs.set(CONFIG_KEY, { ...(await getConfig()), orgMappings, projectGroups: undefined });
     console.info(
@@ -1499,7 +1572,7 @@ resolver.define(
     await assertJiraAdmin(req);
     const m = dedicatedMappings(await getConfig()).find((x) => x.id === req.payload?.id);
     if (!m) throw new UserFacingError('This mapping no longer exists. Save the mappings first.');
-    const grants = await getGrants(m, { fresh: true });
+    const grants = await getGrants(m);
     const warnings = grants.error ? [] : mappingWarnings({ org: m.org, projectLevels: grants.projectLevels, allOrgNames: await getAllOrgNames() });
     await audit({
       accountId: req.context.accountId,
@@ -1553,11 +1626,11 @@ resolver.define(
 /**
  * Whose Jira permissions the caller's request runs with (lib/access.js): { access, mapping } where mapping is
  * the organization's dedicated user for access.mode 'read-user'. viewingAs: an organization already validated
- * by resolveOrgs (authors only), or null.
+ * by resolveOrgs (authors only), or null. knownOrgNames: the caller's organizations, if already looked up.
  */
-async function getCallerAccess(req, viewingAs = null) {
+async function getCallerAccess(req, viewingAs = null, knownOrgNames = null) {
   const { accountId, accountType } = req.context;
-  const [callerOrgNames, config] = await Promise.all([getCustomerOrgNames(accountId), getConfig()]);
+  const [callerOrgNames, config] = await Promise.all([knownOrgNames ?? getCustomerOrgNames(accountId), getConfig()]);
   const mappings = dedicatedMappings(config);
   if (!accountType) console.warn('access: the platform did not report the account type; treating the caller as unlicensed');
   const access = resolveAccess({

@@ -85,6 +85,9 @@ function ruleClause(rule) {
   return levels ? `${project} AND (level is EMPTY OR ${levels})` : `${project} AND level is EMPTY`;
 }
 
+/** What runs when the customer gave no JQL and the search runs as a dedicated user: Jira needs some restriction. */
+export const ANY_TICKET = 'project is not EMPTY';
+
 /**
  * Build the JQL that is actually executed:
  *   <scope> AND (<customer where>) ORDER BY ...
@@ -92,8 +95,17 @@ function ruleClause(rule) {
  *             or ((project in (...) AND level in (...)) OR (project in (...)))   (several rules)
  * `orderBy` (server-built, from a whitelist) overrides the customer's ORDER BY.
  * Returns null when the customer can see nothing.
+ *
+ * A scope with readUser === true runs as the organization's dedicated Jira user. Jira's own permissions and
+ * security levels are then the only limit, so there is no project or level wrapper:
+ *   (<customer where>) ORDER BY ...
+ * The customer JQL is still checked and wrapped, so it stays one clause.
  */
 export function buildRestrictedJql({ customerJql, orderBy: orderOverride, ...scope }) {
+  if (scope.readUser === true) {
+    const { where, orderBy } = splitCustomerJql(customerJql);
+    return `(${where || ANY_TICKET}) ORDER BY ${orderOverride || orderBy || DEFAULT_ORDER_BY}`;
+  }
   const rules = scopeRules(scope);
   if (!rules.length) return null;
   const { where, orderBy } = splitCustomerJql(customerJql);
@@ -112,8 +124,12 @@ export function matchingLevelNames(orgNames, levelNames) {
   return [...new Set(levelNames)].filter((name) => orgs.has(name));
 }
 
-/** Defence in depth: re-check each returned issue against the same rules. */
+/**
+ * Defence in depth: re-check each returned issue against the same rules. With a dedicated user (readUser)
+ * Jira already returned only what that user may see, so there is nothing to re-check.
+ */
 export function isIssueVisible(issue, scope) {
+  if (scope?.readUser === true) return Boolean(issue?.key);
   const level = issue?.fields?.security?.name;
   const project = issue?.fields?.project?.key;
   if (!project) return false;

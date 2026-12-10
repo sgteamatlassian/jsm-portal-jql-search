@@ -73,3 +73,25 @@ test('post-filter drops issues outside scope', () => {
   assert.equal(isIssueVisible(issue('Internal'), scope), false);
   assert.equal(isIssueVisible(issue('Acme Ltd', 'DEV'), scope), false);
 });
+
+test('with a dedicated user the customer JQL runs without the project and level wrapper', () => {
+  const scope = { readUser: true };
+  assert.equal(buildRestrictedJql({ customerJql: 'status = Open', ...scope }), '(status = Open) ORDER BY updated DESC');
+  assert.equal(
+    buildRestrictedJql({ customerJql: 'a = b OR c = d ORDER BY key ASC', ...scope }),
+    '(a = b OR c = d) ORDER BY key ASC',
+  );
+  // No customer JQL: Jira still gets a restriction.
+  assert.equal(buildRestrictedJql({ customerJql: '', ...scope }), '(project is not EMPTY) ORDER BY updated DESC');
+  assert.match(buildRestrictedJql({ customerJql: 'a = b ORDER BY key', ...scope, orderBy: 'created ASC' }), /ORDER BY created ASC$/);
+  // The wrapper is gone, the break-out checks are not.
+  assert.throws(() => buildRestrictedJql({ customerJql: 'a = b) OR (c = d', ...scope }), JqlRejectedError);
+  assert.throws(() => buildRestrictedJql({ customerJql: 'a = "b', ...scope }), JqlRejectedError);
+});
+
+test('with a dedicated user every returned ticket counts as visible', () => {
+  assert.equal(isIssueVisible({ key: 'PR-1', fields: { project: { key: 'PR' } } }, { readUser: true }), true);
+  assert.equal(isIssueVisible({ fields: {} }, { readUser: true }), false);
+  // readUser must be exactly true; anything else falls back to the rules (here: none).
+  assert.equal(isIssueVisible({ key: 'PR-1', fields: { project: { key: 'PR' } } }, { readUser: 'yes' }), false);
+});

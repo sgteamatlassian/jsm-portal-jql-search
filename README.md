@@ -1,8 +1,10 @@
 # JSM Portal JQL Search (Forge)
 
 Lets **portal-only customers** (no Jira Software / JSM agent license) run JQL from the JSM customer portal,
-save their searches as filters, and see them as charts (gadgets). Results are limited to tickets whose **issue security level name equals
-the name of one of the customer's JSM organizations**. Clicking a key opens the request in the customer portal.
+save their searches as filters, and see them as charts (gadgets). If the customer's organization has a **dedicated
+Jira user**, everything runs with that user's Jira access. Otherwise results are limited to tickets whose **issue
+security level name equals the name of one of the customer's JSM organizations**. Clicking a key opens the request
+in the customer portal. Each portal request also shows a **Linked Requests** panel.
 
 > **Status:** deployed to the Forge **development** environment on the sandbox only. **Not deployed to
 > production.** See "Verify on the dev site" below for what has been tested.
@@ -47,6 +49,14 @@ the small modal shows an error and an "Open Reporting" button. Tables scroll sid
 
 ## Visibility rule (enforced in the backend, `src/index.js` + `src/lib/jql.js`)
 
+**Organizations with a dedicated user** (see "Organization → dedicated user"; also when an author views as such an
+organization): the customer's JQL runs **signed in as that user**, as `(<customer JQL>) ORDER BY …` (or
+`(project is not EMPTY) ORDER BY …` when the customer typed nothing). There is no project or level wrapper from the
+app: Jira's permissions and security levels of that user are the only limit, and the admin's project list does
+not apply. Points 4 (break-out check) below still applies; points 1–3 and 5 are for everyone else.
+
+**All other callers** (organizations without a dedicated user, and the own access of author organizations such as SG):
+
 1. The caller's organization **memberships** are looked up:
    - **Customer accounts:** the org list asked as the customer (`asUser`). JSM returns only their own orgs.
    - **Any other account** (agents, admins): asked as the app with `?accountId=<caller>`. The unfiltered list
@@ -56,8 +66,6 @@ the small modal shows an error and an "Open Reporting" button. Tables scroll sid
    ```
    project in (<admin-selected>) AND level in (<matching levels>) AND (<customer JQL>) ORDER BY <customer order | updated DESC>
    ```
-   With organization mappings (below) the scope part becomes an OR of rules, e.g.
-   `((project in (SGSD, SGSTLG) AND level in ("ALC")) OR (project in (DOCS))) AND (<customer JQL>) …`
 4. Customer JQL is rejected if its parentheses/quotes could break out of the `( … )` wrapper (e.g. `x) OR (y`).
 5. Every returned issue is checked again (project + security level) before it's sent to the browser.
 
@@ -103,42 +111,49 @@ field has no default (its ID differs per site); until an admin picks one, the Re
 
 ## Organization → dedicated user (admin)
 
-On the admin page an organization can get a **dedicated Jira user** (for example `portal-acme@…`). Everything that
-user may see in Jira, its normal **Browse projects** permission (project roles or permission scheme) and its
-**issue security levels**, becomes visible to the organization's customers **on top of** the classic rule
-(service projects + level named like the organization). Permissions are managed in Jira, not in the app.
+On the admin page an organization can get a **dedicated Jira user** (for example `portal-acme@…`). Customers of
+that organization then see **exactly what that user can see** in Jira, whether or not they have a Jira license:
+its normal **Browse projects** permission (project roles or permission scheme) and its **issue security levels**
+decide. Permissions are managed in Jira, not in the app. An organization switches over as soon as the user is saved.
 
 - The admin enters the user's **email and API token** (created while logged in as that user). Saving checks the
   token against Jira (`/rest/api/3/myself`, and the email must match) before anything is stored. The token goes to
   Forge **secret storage** (`kvs.setSecret`, key `mapping-token:<id>`). It isn't in the config, it isn't logged, and
   it's never sent back to the browser. Removing a mapping deletes its token.
-- Using the token, the app reads **as that user** which projects it can browse (`/rest/api/3/project/search?action=browse`)
-  and which security levels it can see in each (`/rest/api/3/project/{key}/securitylevel`). In each project the
-  organization then sees tickets **without** a security level plus tickets with one of those levels
-  (`project in (…) AND (level is EMPTY OR level in (…))`). Searching itself still runs as the app, so paging,
-  sorting and totals stay exact.
-- The result is cached for **10 minutes** per mapping (`mapping-grants:<id>`); permission changes in Jira apply
-  within that time. Saving clears the cache. **Check access** on the admin page reads it fresh and lists the
-  projects and levels.
-- **Fails closed:** if the token is missing, revoked or rejected, the mapping grants nothing (the classic rule
-  still applies), the error is logged and shown under "Check access". It is retried after 2 minutes.
-- At most one dedicated user per organization; at most 200 projects per user are used.
-- Dedicated users of other organizations never apply. With view-as, the viewed organization's dedicated user applies.
+- **Jira setup per dedicated user:** a Jira Software license, Browse on the software projects it should show (e.g.
+  the PR project), **Browse on the service project(s) and membership in the security level named like the
+  organization** (otherwise the organization's own requests are missing from Reporting), and no membership in the
+  level of any other organization. **Check access** lists the projects and levels the user can see and warns about
+  a missing own level or a visible foreign level.
+- **Reporting** (search, tables, charts, counts, the Links column and the ticket view) calls Jira **as that user**
+  (`asReadUser` in `src/index.js`, `src/read-user.js`). Paging, sorting and totals come from those calls.
+- Identical calls by the same dedicated user are reused for **60 seconds** (in memory, per server instance), because
+  all customers of an organization share that user's rate limit. Permission changes in Jira therefore apply
+  within a minute. Saving the mappings clears this.
+- **Fails closed, no fallback:** if the token is missing, revoked or rejected, or Jira fails, customers of that
+  organization get "Your organization's access to Jira is not working at the moment…" in Reporting and in the
+  panel, and the access log gets an `error` entry. They do not fall back to the classic rule or their own access.
+- At most one dedicated user per organization; "Check access" lists at most 200 projects.
+- Author organizations (e.g. SG) can't get a dedicated user. With view-as, the viewed organization's dedicated
+  user applies; without one, the classic rule for that organization.
 - Tickets of the searchable service projects open in the portal. Other tickets open in the app's
-  **read-only ticket view** (approved fields, description, visible links; no comments).
-- Not covered: Browse permission granted only through "Reporter"/"Assignee", or security levels granted only
-  through a user field, depend on each ticket, so the project-level check can't apply them.
+  **read-only ticket view** (approved fields, description, visible links and the **comments customers may read**:
+  no visibility restriction and, on service project tickets, not internal; newest first, at most 50).
 - Calling the site with the token needs the egress permission `*.atlassian.net` (manifest `external.fetch.backend`).
   That made 3.0.0 a major version, and it's no longer eligible for "Runs on Atlassian".
-- Saving logs `AUDIT mappings: … SG -> <accountId>`.
+- Saving logs `AUDIT mappings: … SG -> <accountId>` and writes access log entries.
+- Every Reporting call as a dedicated user writes one access log entry (action `search`, `table`, `charts`,
+  `field values` or `ticket detail`, with the JQL or ticket key), so a dashboard writes one per gadget.
 
-Rules are built in `src/lib/mapping.js` (`grantsFromPermissions`, `buildScopeRules`) and enforced by
-`buildRestrictedJql` / `isIssueVisible` in `src/lib/jql.js`.
+Before this change the dedicated user was only used to read which projects and levels it can see, and the search
+ran as the app with rules derived from that (see git history). That missed permissions that depend on a single
+ticket, such as reporter-only access.
 
 ## Access rules and access log (shared layer)
 
-Built on the branch `feature/linked-requests-panel`, **not deployed yet**. The Linked Requests panel uses this
-layer. The search (Reporting) does **not use it yet** and keeps the behaviour described above.
+Built on the branch `feature/linked-requests-panel`, **not deployed yet**. The Linked Requests panel and
+Reporting both use this layer. They differ in one row: without a dedicated user, **Reporting keeps the classic
+rule for everyone** (licensed or not, run as the app), while the panel's linked PRs use the table below.
 
 **Whose Jira permissions a request runs with** (`resolveAccess` in `src/lib/access.js`, tested in `test/access.test.js`):
 
@@ -168,8 +183,8 @@ its organization, or can see a level named like another organization (`mappingWa
 - An entry holds time, account ID, organization, access mode, action, ticket key or search text (cut at 200
   characters), result and reason. No tokens; email addresses in free text are replaced by `[email]`.
 - The admin page shows the newest 200 (of the newest 1,000 looked at), optionally for one organization.
-- Written today: `mapping-saved`, `mapping-removed`, `check-access`, `panel`, `panel-ticket`. Search entries
-  follow when the search uses the layer.
+- Written today: `mapping-saved`, `mapping-removed`, `check-access`, `panel`, `panel-ticket`, and for Reporting
+  as a dedicated user `search`, `table`, `charts`, `field values`, `ticket detail`.
 - "Licensed" is what Forge reports for the caller (`context.accountType === 'licensed'`). If Forge reports
   nothing, the caller counts as unlicensed and a warning is logged.
 - Not yet checked on a site: that the entries expire after 30 days and that the key listing returns the newest
@@ -387,7 +402,10 @@ IR rules, settings validation).
 - [ ] Access layer (never deployed): "Check access" shows the two warnings; SG is not offered for a dedicated user;
       the access log lists mapping changes and checks, newest first, and filters by organization.
 - [ ] Dedicated user with a real API token: Check access lists its projects/levels; a customer of that org sees
-      the extra tickets; revoking the token removes them within 2–10 minutes.
+      exactly that user's tickets in Reporting (own requests and software-project tickets); a search with no JQL
+      works (`project is not EMPTY`); paging, sorting, totals, charts, the Links column and work type icons work
+      when Jira is read as that user; revoking the token shows the error within a minute.
+- [ ] Comments in the Reporting ticket view: only unrestricted, non-internal ones.
 - [ ] Inline ticket view with ← Back (needs a dedicated user mapping), Update filter, filter charts below the table.
 - [ ] Dashboards as a portal-only customer; three side-by-side charts per row on a wide screen; publish/recommend a dashboard and open it as a recipient; view-as with a
       mapping of another organization (must not apply; covered by unit tests).
@@ -400,5 +418,6 @@ IR rules, settings validation).
 - Tables show 10/20/50 rows per page (Quick search: 20) with Previous / Next.
 - Jira's JQL error messages are shown to the customer. They may mention the allowed project keys and the
   customer's own org names.
-- Search runs as the app, so the caller's own Jira permissions are not used. The rule above is the only gate.
+- Search never uses the caller's own Jira permissions: it runs as the organization's dedicated user, or as the
+  app under the classic rule.
 - The admin page loads all JSM organizations only when the preset editor opens (large sites have many orgs).

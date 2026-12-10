@@ -1,14 +1,13 @@
 // Organization → dedicated Jira user mappings (admin). Pure helpers, no Forge imports, unit-testable.
 //
 // An admin can give an organization a dedicated Jira user (for example "portal-acme@…"). Its normal Jira
-// permissions (project roles / permission schemes and issue security levels) decide which extra tickets the
-// organization's customers can see. The app signs in as that user with its API token only to read what the user
-// may browse: the projects it can browse and, per project, the security levels it can see. Those become extra
-// scope rules ("grants") on top of the classic rule (service projects + level named like the organization).
+// permissions (project roles / permission schemes and issue security levels) decide what the organization's
+// customers can see: the app runs their searches signed in as that user (lib/access.js, src/read-user.js).
+// Organizations without one keep the classic rule (service projects + level named like the organization).
 import { matchingLevelNames } from './jql.js';
 
 export const MAX_MAPPINGS = 300;
-/** Projects read per dedicated user; more than this is cut off (and logged). */
+/** Projects listed per dedicated user by "Check access"; more than this is cut off. */
 export const MAX_GRANT_PROJECTS = 200;
 const MAX_EMAIL = 254;
 const MAX_TOKEN = 1000;
@@ -74,44 +73,14 @@ export function mappingWarnings({ org, projectLevels, allOrgNames }) {
 }
 
 /**
- * Turn what a dedicated user can browse into scope rules:
- * projectLevels = [{ key, levels: [security level names the user can see] }].
- * In each project the user sees tickets without a security level plus tickets with one of its levels.
- * Projects with the same level list share one rule (shorter JQL).
+ * Visibility rule for organizations WITHOUT a dedicated user (the classic rule): the admin-selected service
+ * projects, security level named like one of the organizations. Returns [{ projectKeys, levelNames }],
+ * empty when nothing is visible.
  */
-export function grantsFromPermissions(projectLevels) {
-  const byLevels = new Map();
-  for (const p of projectLevels ?? []) {
-    if (!p?.key) continue;
-    const levels = [...new Set(p.levels ?? [])].sort();
-    const k = JSON.stringify(levels);
-    if (!byLevels.has(k)) byLevels.set(k, { projectKeys: [], levelNames: levels, allowNoLevel: true });
-    byLevels.get(k).projectKeys.push(p.key);
-  }
-  return [...byLevels.values()].map((r) => ({ ...r, projectKeys: [...new Set(r.projectKeys)].sort() }));
-}
-
-/**
- * Visibility rules for a set of (effective) organizations:
- *  - base rule: admin-selected service projects, security level = one of the organizations
- *  - the grants of the dedicated users of those organizations (grantsByOrg: { org: rules })
- * Rules with the same level list are merged. Returns [{ projectKeys, levelNames, allowNoLevel? }].
- */
-export function buildScopeRules({ orgs, baseProjectKeys, allLevelNames, grantsByOrg = {} }) {
-  const merged = new Map();
-  const add = ({ projectKeys, levelNames, allowNoLevel = false }) => {
-    if (!projectKeys?.length || (!levelNames?.length && !allowNoLevel)) return;
-    const k = JSON.stringify([levelNames, allowNoLevel]);
-    if (!merged.has(k)) merged.set(k, { projectKeys: new Set(), levelNames, allowNoLevel });
-    projectKeys.forEach((p) => merged.get(k).projectKeys.add(p));
-  };
-  add({ projectKeys: baseProjectKeys ?? [], levelNames: matchingLevelNames(orgs, allLevelNames) });
-  for (const org of orgs) for (const g of grantsByOrg[org] ?? []) add(g);
-  return [...merged.values()].map((r) => ({
-    projectKeys: [...r.projectKeys].sort(),
-    levelNames: [...r.levelNames].sort(),
-    ...(r.allowNoLevel ? { allowNoLevel: true } : {}),
-  }));
+export function buildScopeRules({ orgs, baseProjectKeys, allLevelNames }) {
+  const levelNames = matchingLevelNames(orgs, allLevelNames).sort();
+  const projectKeys = [...new Set(baseProjectKeys ?? [])].sort();
+  return projectKeys.length && levelNames.length ? [{ projectKeys, levelNames }] : [];
 }
 
 /** All project keys a scope can reach (for portal links, icons, info texts). */

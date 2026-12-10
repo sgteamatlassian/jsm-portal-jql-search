@@ -22,7 +22,7 @@ function GrantList({ check }) {
   if (check.error) {
     return (
       <SectionMessage appearance="error">
-        <Text>{check.error} This organization gets no extra tickets until it is fixed.</Text>
+        <Text>{check.error} Customers of this organization get an error until it is fixed.</Text>
       </SectionMessage>
     );
   }
@@ -31,8 +31,8 @@ function GrantList({ check }) {
       <Stack space="space.050">
         <Text>
           {check.projects.length
-            ? `The dedicated user can browse ${check.projects.length} project(s). Customers of this organization also see these tickets (without a security level, or with one of the listed levels):`
-            : 'The dedicated user cannot browse any project, so this organization gets no extra tickets.'}
+            ? `The dedicated user can browse ${check.projects.length} project(s). Customers of this organization see these tickets (without a security level, or with one of the listed levels):`
+            : 'The dedicated user cannot browse any project, so customers of this organization see no tickets.'}
         </Text>
         {check.projects.map((p) => (
           <Text key={p.key}>
@@ -105,7 +105,7 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
     setMappings(res.orgMappings);
     setChecks({});
     setDirty(false);
-    setMsg({ appearance: 'success', text: 'Mappings saved. Use "Check access" to see what each dedicated user grants.' });
+    setMsg({ appearance: 'success', text: 'Mappings saved. Use "Check access" to see what each dedicated user can see.' });
   };
 
   const check = async (id) => {
@@ -120,13 +120,16 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
       <Text>
         Give an organization a dedicated Jira user (for example portal-acme@yourcompany.com). Control what it may
         see with normal Jira permissions: project roles or permission schemes (Browse projects) and issue security
-        levels. Customers of the organization then also see every ticket that user can see, in search, filters,
-        dashboards and links. Tickets without a portal page open in a read-only view inside the app.
+        levels. Customers of the organization then see exactly what that user can see, in search, filters,
+        dashboards, links and the Linked Requests panel, whether or not they have a Jira license. The user also
+        needs Browse permission on the service project and membership in the organization's security level, or the
+        organization's own requests are missing from Reporting. Tickets without a portal page open in a read-only
+        view inside the app. Author organizations (e.g. SG) don't get a dedicated user.
       </Text>
       <Text>
         Create an API token while logged in as the dedicated user (id.atlassian.com → Security → API tokens). The
         token is kept in the app's secret storage and is never shown again. Changes to the user's permissions apply
-        within 10 minutes.
+        within a minute. If the token stops working, the organization's customers get an error until it is replaced.
       </Text>
 
       <DynamicTable

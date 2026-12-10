@@ -125,6 +125,9 @@ dl.fields { display: grid; grid-template-columns: 160px 1fr; gap: 6px 12px; marg
 dl.fields dt { color: var(--subtle); font-weight: 600; }
 dl.fields dd { margin: 0; }
 .description { white-space: pre-wrap; background: var(--sunken); padding: 10px 12px; border-radius: 3px; max-height: 360px; overflow: auto; }
+.comment { margin: 0 0 12px; }
+.comment-head { font-weight: 600; margin-bottom: 2px; }
+.comment-body { white-space: pre-wrap; background: var(--sunken); padding: 8px 12px; border-radius: 3px; }
 h3 { font-size: 14px; margin: 14px 0 6px; }
 
 /* Editor */

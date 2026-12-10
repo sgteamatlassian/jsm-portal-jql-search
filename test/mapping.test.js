@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRestrictedJql, isIssueVisible } from '../src/lib/jql.js';
-import { buildScopeRules, grantsFromPermissions, MappingInputError, normaliseOrgMappings } from '../src/lib/mapping.js';
+import { buildScopeRules, MappingInputError, normaliseOrgMappings } from '../src/lib/mapping.js';
 
 const levels = ['Acme', 'Globex', 'SG'];
 const issue = (project, level) => ({ fields: { project: { key: project }, security: level ? { name: level } : null } });
@@ -15,51 +15,14 @@ test('without dedicated users the scope is the classic rule', () => {
   );
 });
 
-test("a dedicated user's permissions become grants, grouped by level list", () => {
-  const grants = grantsFromPermissions([
-    { key: 'STLG', levels: ['Acme internal'] },
-    { key: 'DOCS', levels: [] },
-    { key: 'STLX', levels: ['Acme internal'] },
-  ]);
-  assert.deepEqual(grants, [
-    { projectKeys: ['STLG', 'STLX'], levelNames: ['Acme internal'], allowNoLevel: true },
-    { projectKeys: ['DOCS'], levelNames: [], allowNoLevel: true },
-  ]);
-});
-
-test('grants are added on top of the classic rule, with exact JQL', () => {
-  const grantsByOrg = { Acme: grantsFromPermissions([{ key: 'STLG', levels: ['Acme internal'] }, { key: 'DOCS', levels: [] }]) };
-  const rules = buildScopeRules({ orgs: ['Acme'], baseProjectKeys: ['SUP'], allLevelNames: levels, grantsByOrg });
-  assert.deepEqual(rules, [
-    { projectKeys: ['SUP'], levelNames: ['Acme'] },
-    { projectKeys: ['STLG'], levelNames: ['Acme internal'], allowNoLevel: true },
-    { projectKeys: ['DOCS'], levelNames: [], allowNoLevel: true },
-  ]);
-  assert.equal(
-    buildRestrictedJql({ customerJql: '', rules }),
-    '((project in ("SUP") AND level in ("Acme")) OR (project in ("STLG") AND (level is EMPTY OR level in ("Acme internal"))) OR ' +
-      '(project in ("DOCS") AND level is EMPTY)) ORDER BY updated DESC',
-  );
-  assert.equal(isIssueVisible(issue('STLG', null), { rules }), true);
-  assert.equal(isIssueVisible(issue('STLG', 'Acme internal'), { rules }), true);
-  assert.equal(isIssueVisible(issue('STLG', 'Globex'), { rules }), false);
-  assert.equal(isIssueVisible(issue('DOCS', null), { rules }), true);
-  assert.equal(isIssueVisible(issue('DOCS', 'Acme'), { rules }), false);
-  // The classic rule still needs a level: a SUP ticket without one stays hidden.
+test('the classic rule needs a project and a level named like the organization', () => {
+  assert.deepEqual(buildScopeRules({ orgs: ['Ops'], baseProjectKeys: ['SUP'], allLevelNames: levels }), []);
+  assert.deepEqual(buildScopeRules({ orgs: ['Acme'], baseProjectKeys: [], allLevelNames: levels }), []);
+  const rules = buildScopeRules({ orgs: ['Acme', 'Globex'], baseProjectKeys: ['SUP', 'SUP'], allLevelNames: levels });
+  assert.deepEqual(rules, [{ projectKeys: ['SUP'], levelNames: ['Acme', 'Globex'] }]);
+  assert.equal(isIssueVisible(issue('SUP', 'Acme'), { rules }), true);
   assert.equal(isIssueVisible(issue('SUP', null), { rules }), false);
-  assert.equal(isIssueVisible(issue('OTHER', null), { rules }), false);
-});
-
-test('grants of other organizations never apply', () => {
-  const grantsByOrg = { Globex: grantsFromPermissions([{ key: 'DOCS', levels: [] }]) };
-  const rules = buildScopeRules({ orgs: ['Acme'], baseProjectKeys: ['SUP'], allLevelNames: levels, grantsByOrg });
-  assert.deepEqual(rules, [{ projectKeys: ['SUP'], levelNames: ['Acme'] }]);
-});
-
-test('a dedicated user alone can grant access when the org has no level', () => {
-  const grantsByOrg = { Ops: grantsFromPermissions([{ key: 'DOCS', levels: [] }]) };
-  const rules = buildScopeRules({ orgs: ['Ops'], baseProjectKeys: ['SUP'], allLevelNames: levels, grantsByOrg });
-  assert.deepEqual(rules, [{ projectKeys: ['DOCS'], levelNames: [], allowNoLevel: true }]);
+  assert.equal(isIssueVisible(issue('OTHER', 'Acme'), { rules }), false);
   assert.equal(buildRestrictedJql({ customerJql: '', rules: [] }), null);
 });
 

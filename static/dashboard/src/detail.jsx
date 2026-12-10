@@ -4,7 +4,7 @@ import { TicketLink } from './table';
 
 /**
  * Read-only ticket view inside the app, for tickets without a portal page (mapped projects).
- * The resolver re-checks visibility and returns only approved fields.
+ * The resolver re-checks visibility and returns only approved fields and the comments customers may read.
  */
 export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
   const [data, setData] = useState(null);
@@ -75,6 +75,16 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
                 <div className="description">{data.description}</div>
               </>
             )}
+            <h3>Comments</h3>
+            {(data.comments ?? []).length === 0 && <p>No comments.</p>}
+            {(data.comments ?? []).map((c, i) => (
+              <div className="comment" key={i}>
+                <div className="comment-head">
+                  {c.author} · {dateTime(c.created)}
+                </div>
+                <div className="comment-body">{c.text}</div>
+              </div>
+            ))}
           </>
         )}
       </div>
