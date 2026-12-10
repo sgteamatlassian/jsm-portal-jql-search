@@ -1,16 +1,12 @@
 import React, { useState } from 'react';
 import { Button, Heading, Inline, Label, SectionMessage, Select, Stack, Text, Textfield } from '@forge/react';
 
-const toList = (text) => text.split(',').map((s) => s.trim()).filter(Boolean);
-
 /**
  * Admin: settings of the "Linked Requests" panel on portal requests (own Save button, saved via
  * `savePanelSettings`). customFields: null = not loaded, undefined = loading, array = loaded.
  */
 export function PanelSection({ call, initial, projectOptions, customFields, loadCustomFields }) {
   const [panel, setPanel] = useState(initial);
-  const [noLevels, setNoLevels] = useState(initial.noSecurityLevels.join(', '));
-  const [publicLevels, setPublicLevels] = useState(initial.publicLevels.join(', '));
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState(null); // { error } | { saved: true }
@@ -30,14 +26,10 @@ export function PanelSection({ call, initial, projectOptions, customFields, load
   const save = async () => {
     setSaving(true);
     setMsg(null);
-    const res = await call('savePanelSettings', {
-      panel: { ...panel, noSecurityLevels: toList(noLevels), publicLevels: toList(publicLevels) },
-    });
+    const res = await call('savePanelSettings', { panel });
     setSaving(false);
     if (res.error) return setMsg({ error: res.error });
     setPanel(res.panel);
-    setNoLevels(res.panel.noSecurityLevels.join(', '));
-    setPublicLevels(res.panel.publicLevels.join(', '));
     setDirty(false);
     setMsg({ saved: true });
   };
@@ -59,8 +51,8 @@ export function PanelSection({ call, initial, projectOptions, customFields, load
       <Heading size="small">Linked requests panel</Heading>
       <Text>
         Shown on every portal request: linked PR and IR tickets of requests in the service project below, plus the
-        request's attachments. A PR is listed when it is linked outward and has no or a public security level, or
-        linked inward and has no security level.
+        request's attachments. Linked PRs are read with the access of the customer's organization (its dedicated user,
+        or the caller's own Jira access), so Jira's permissions and security levels decide which PRs are listed.
       </Text>
       <Stack space="space.050">
         <Label labelFor="panel-project">Service project</Label>
@@ -85,16 +77,6 @@ export function PanelSection({ call, initial, projectOptions, customFields, load
           onChange={(v) => set({ plannedReleaseField: v?.value ?? '' })}
         />
       </Stack>
-      {text('panel-no-levels', 'Security levels treated as "no security level" (comma-separated)', noLevels, (v) => {
-        setNoLevels(v);
-        setDirty(true);
-        setMsg(null);
-      })}
-      {text('panel-public-levels', 'Public security levels (comma-separated)', publicLevels, (v) => {
-        setPublicLevels(v);
-        setDirty(true);
-        setMsg(null);
-      })}
       <Inline space="space.100" alignBlock="center">
         <Button onClick={save} isDisabled={saving || !dirty}>
           Save panel settings

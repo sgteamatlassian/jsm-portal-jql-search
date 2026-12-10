@@ -67,26 +67,39 @@ No org/level match → nothing is visible. Tickets without a security level are 
 
 Moved here from `scigames-jira-extensions` (branch `feature/linked-requests-panel`, **not deployed yet**). It shows
 linked PR tickets (key, status, release), linked IR tickets (key, status) and the request's attachments.
-The rules are the same as before the move (`src/lib/panel.js`, tested in `test/panel.test.js`; Jira calls in `src/panel.js`):
-
-- Linked tickets show only for requests of the configured service project. Attachments always show.
-- PR and IR rows include links in both directions.
-- A PR is listed when it is linked **outward** and has no or a public security level, or linked **inward** and has
-  no security level. The "Linked PR" section shows as soon as any PR is linked, even if none is listed.
-- The "Linked IR" section shows only when at least one outward IR exists.
-- Keys link to `/browse/<key>`, which only licensed users can open.
-
-New with the move:
+Rules in `src/lib/panel.js` (tested in `test/panel.test.js`), Jira calls in `src/panel.js`.
 
 - **Request check.** Before anything is read, the backend asks JSM **as the calling user** whether they can open
   the request (`/rest/servicedeskapi/request/<key>`). If not, the panel shows "Access denied." The request key
-  comes from the platform's context when it has one, otherwise from the browser. Everything else is still read as the app.
-- **Settings on the admin page** ("Linked requests panel", own Save button; stored as `config.panel`): service
-  project, PR and IR work type names, planned-release field, security level names treated as "no security level"
-  and public level names. Defaults: `SGSD`, `PR`, `IR`, `None`, `Public`. The planned-release field has no default
-  (its ID differs per site); until an admin picks one, the Release column is left out.
+  comes from the platform's context when it has one, otherwise from the browser.
+- Linked tickets show only for requests of the configured service project. Attachments always show.
+- PR and IR rows include links in both directions.
+- The request, its links, linked IRs and attachments are read as the app and don't depend on the caller's access.
+  The "Linked IR" section shows only when at least one outward IR exists; IR keys link to `/browse/<key>`.
 
-There is no organization check yet: the panel does not use the dedicated users below. That is the next phase.
+**Linked PRs use the access rules** ("Access rules and access log" below):
+
+| Caller's access | "Linked PR" section |
+|---|---|
+| Dedicated user of the organization | Every linked PR that user can see in Jira |
+| Own Jira access (author organization such as SG, or licensed without a dedicated user) | Every linked PR the caller can see in Jira |
+| Denied (no license and no dedicated user; no or several organizations) | "Access denied." |
+| Dedicated user fails (token rejected or missing, Jira error) | An error message; no fallback |
+
+- Jira decides which PRs come back. The former rule (outward link with no or a public level, inward link with no
+  level) is gone, and the two level settings were removed from the admin page.
+- The section shows as soon as a PR is linked, so a denied customer learns that a linked PR exists, nothing more.
+- **Read-only ticket view.** Clicking a PR key opens a dialog (`panelTicket`): type, status, planned release, the
+  standard fields, the admin-approved custom fields, the description and **comments without a visibility
+  restriction** (on service project tickets also no internal ones), newest first, at most 50, as plain text with
+  author and date. The backend only opens a PR that is linked to the request the caller is on, with the same
+  access as the table. Callers using their own access also get "Open in Jira".
+- Licensed users may see Atlassian's one-time consent prompt the first time the panel reads with their own access.
+- Access log entries: `panel` (request key, result, how many linked PRs came back) and `panel-ticket` (PR key).
+
+**Settings on the admin page** ("Linked requests panel", own Save button; stored as `config.panel`): service
+project, PR and IR work type names, planned-release field. Defaults: `SGSD`, `PR`, `IR`. The planned-release
+field has no default (its ID differs per site); until an admin picks one, the Release column is left out.
 
 ## Organization → dedicated user (admin)
 
@@ -121,6 +134,46 @@ user may see in Jira, its normal **Browse projects** permission (project roles o
 
 Rules are built in `src/lib/mapping.js` (`grantsFromPermissions`, `buildScopeRules`) and enforced by
 `buildRestrictedJql` / `isIssueVisible` in `src/lib/jql.js`.
+
+## Access rules and access log (shared layer)
+
+Built on the branch `feature/linked-requests-panel`, **not deployed yet**. The Linked Requests panel uses this
+layer. The search (Reporting) does **not use it yet** and keeps the behaviour described above.
+
+**Whose Jira permissions a request runs with** (`resolveAccess` in `src/lib/access.js`, tested in `test/access.test.js`):
+
+| Caller | Runs as |
+|---|---|
+| Member of an author organization (e.g. SG; internal staff, all licensed) | The caller's own Jira access. With view-as, the rule of the viewed organization applies. |
+| Organization **with** a dedicated user | The dedicated user, for everyone, licensed or not |
+| Organization **without** a dedicated user, caller has a Jira license | The caller's own Jira access |
+| Organization without a dedicated user, caller has no license | Denied ("Access denied.") |
+| No organization, or more than one (customers belong to exactly one) | Denied |
+
+- An organization switches to its dedicated user as soon as an admin maps one. There is no other switch.
+- Author organizations can't get a dedicated user (the admin page doesn't offer them, and saving is refused);
+  an organization with a dedicated user can't be made an author organization.
+- If the dedicated user can't be used (token rejected or missing, Jira error), the request fails with an error.
+  There is no fallback to the caller's own access.
+- `src/read-user.js` makes the calls as the dedicated user (`requestAsReadUser`, GET and POST, `/rest/` paths on
+  this site only) and raises `ReadUserError` (`auth`, `missing-token`, `other`).
+
+**Check access** on the admin page now also warns when the dedicated user can't see a security level named like
+its organization, or can see a level named like another organization (`mappingWarnings` in `src/lib/mapping.js`).
+
+**Access log** (admin page → "Access log", `src/audit.js` + `src/lib/audit.js`):
+
+- One stored entry per event (`audit:<countdown time>:<id>` in Forge KVS, deleted by Forge after 30 days) and the
+  same line in the app log (`AUDIT access: …`).
+- An entry holds time, account ID, organization, access mode, action, ticket key or search text (cut at 200
+  characters), result and reason. No tokens; email addresses in free text are replaced by `[email]`.
+- The admin page shows the newest 200 (of the newest 1,000 looked at), optionally for one organization.
+- Written today: `mapping-saved`, `mapping-removed`, `check-access`, `panel`, `panel-ticket`. Search entries
+  follow when the search uses the layer.
+- "Licensed" is what Forge reports for the caller (`context.accountType === 'licensed'`). If Forge reports
+  nothing, the caller counts as unlicensed and a warning is logged.
+- Not yet checked on a site: that the entries expire after 30 days and that the key listing returns the newest
+  entries first (the page sorts what it gets, but a different order would hide newer entries beyond 1,000).
 
 ## Dashboards (Custom UI)
 
@@ -269,7 +322,8 @@ These unit tests cover the JQL wrapper, escaping, break-out attempts, exact leve
 filter validation, preset visibility by org, merging of shared filters, chart aggregation (grouping,
 "Other" folding, custom field value shapes, stacked counts, time buckets, gadget validation), organization
 mappings (level rule vs whole project, other orgs' mappings never apply, multi-rule JQL), dashboard
-validation (columns, sort whitelist, JQL copies, limits) and the Linked Requests panel (link directions, PR and
+validation (columns, sort whitelist, JQL copies, limits), the access rules and "Check access" warnings, access log
+entries and the Linked Requests panel (link directions, PR and
 IR rules, settings validation).
 
 ## Verify on the dev site
@@ -321,9 +375,17 @@ IR rules, settings validation).
       modal open. Not yet checked as a portal-only customer or with real data on that site.
 - [x] Dedicated user mapping (2026-12-02, v3.0.0): admin form renders; saving with a fake token reached the site
       with Basic auth and was refused ("Jira rejected the email or API token"); nothing stored.
-- [ ] Linked Requests panel (moved in, never deployed from this repo): renders on a portal request for a customer and
-      for a licensed user; the same rows as the former panel; "Access denied." for a request the caller can't open;
-      panel settings save on the admin page and the Release column appears once a field is picked.
+- [ ] Linked Requests panel (moved in, never deployed from this repo): renders on a portal request; "Access denied."
+      for a request the caller can't open; panel settings save on the admin page and the Release column appears
+      once a field is picked.
+- [ ] Panel access modes: customer of an organization with a dedicated user sees that user's linked PRs; unlicensed
+      customer without one sees "Access denied." in the PR section but still IRs and attachments; SG staff and
+      licensed users see their own; a revoked token shows the error. Forge reports `licensed` for agents and not
+      for portal-only customers.
+- [ ] Ticket dialog: opens from the panel on a portal request page (UI Kit modal inside the panel), shows fields,
+      description and only unrestricted comments; "Open in Jira" only with own access.
+- [ ] Access layer (never deployed): "Check access" shows the two warnings; SG is not offered for a dedicated user;
+      the access log lists mapping changes and checks, newest first, and filters by organization.
 - [ ] Dedicated user with a real API token: Check access lists its projects/levels; a customer of that org sees
       the extra tickets; revoking the token removes them within 2–10 minutes.
 - [ ] Inline ticket view with ← Back (needs a dedicated user mapping), Update filter, filter charts below the table.

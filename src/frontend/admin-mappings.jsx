@@ -45,11 +45,25 @@ function GrantList({ check }) {
   );
 }
 
+/** Problems found by "Check access" (own level missing, levels of other organizations visible). */
+function WarningList({ check }) {
+  if (!check?.warnings?.length) return null;
+  return (
+    <SectionMessage appearance="warning" title="Check the dedicated user's security levels">
+      <Stack space="space.050">
+        {check.warnings.map((w) => (
+          <Text key={w}>{w}</Text>
+        ))}
+      </Stack>
+    </SectionMessage>
+  );
+}
+
 /**
  * Admin: organization → dedicated Jira user (own Save button, saved via `saveMappings`).
  * The dedicated user's Jira permissions decide which extra tickets the organization's customers see.
  */
-export function MappingsSection({ call, initialMappings, orgNames, needOrgs }) {
+export function MappingsSection({ call, initialMappings, orgNames, needOrgs, authorOrgs = [] }) {
   const [mappings, setMappings] = useState(initialMappings);
   const [draft, setDraft] = useState(null); // { id, org, email, token, isNew }
   const [dirty, setDirty] = useState(false);
@@ -58,6 +72,8 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs }) {
   const [checks, setChecks] = useState({}); // id -> summary | 'loading'
 
   const orgOptions = [...new Set([...(orgNames ?? []), ...(draft?.org ? [draft.org] : [])])]
+    // Author organizations (e.g. SG) use their members' own Jira access and get no dedicated user.
+    .filter((o) => !authorOrgs.includes(o))
     .filter((o) => o === draft?.org || !mappings.some((m) => m.org === o && m.id !== draft?.id))
     .map((o) => ({ value: o, label: o }));
 
@@ -169,6 +185,7 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs }) {
         <Stack key={`c-${m.id}`} space="space.050">
           <Text weight="bold">{m.org}</Text>
           <GrantList check={checks[m.id]} />
+          <WarningList check={checks[m.id]} />
         </Stack>
       ))}
 

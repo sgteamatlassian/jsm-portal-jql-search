@@ -22,7 +22,7 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  * `existing` are the stored mappings (to know which already have a token).
  * Returns [{ id, org, email, token }] where token is a new token or null (= keep the stored one).
  */
-export function normaliseOrgMappings(mappings, { knownOrgNames, existing = [] }) {
+export function normaliseOrgMappings(mappings, { knownOrgNames, existing = [], authorOrgs = [] }) {
   if (mappings === undefined || mappings === null) return [];
   if (!Array.isArray(mappings)) throw new MappingInputError('Invalid mapping list.');
   if (mappings.length > MAX_MAPPINGS) throw new MappingInputError(`At most ${MAX_MAPPINGS} mappings.`);
@@ -32,6 +32,9 @@ export function normaliseOrgMappings(mappings, { knownOrgNames, existing = [] })
   return mappings.map((m, i) => {
     const where = `Mapping ${i + 1}`;
     if (typeof m?.org !== 'string' || !orgs.has(m.org)) throw new MappingInputError(`${where}: choose an existing organization.`);
+    if (authorOrgs.includes(m.org)) {
+      throw new MappingInputError(`${where}: "${m.org}" is an author organization; its members use their own Jira access.`);
+    }
     if (seenOrgs.has(m.org)) throw new MappingInputError(`${where}: "${m.org}" already has a dedicated user.`);
     seenOrgs.add(m.org);
     const email = String(m.email ?? '').trim().toLowerCase();
@@ -46,6 +49,28 @@ export function normaliseOrgMappings(mappings, { knownOrgNames, existing = [] })
     if (!token && !keepsToken) throw new MappingInputError(`${where} (${m.org}): enter the dedicated user's API token.`);
     return { id, org: m.org, email, token };
   });
+}
+
+/**
+ * Problems with what an organization's dedicated user can see (admin "Check access").
+ * Security levels are named like organizations, so the user should see the level of its own organization
+ * and no level of another one. projectLevels = [{ key, levels }].
+ */
+export function mappingWarnings({ org, projectLevels, allOrgNames }) {
+  const levels = new Set((projectLevels ?? []).flatMap((p) => p.levels ?? []));
+  const warnings = [];
+  if (!levels.has(org)) {
+    warnings.push(`The dedicated user cannot see a security level named "${org}", so tickets with that level stay hidden.`);
+  }
+  const others = [...new Set(allOrgNames ?? [])].filter((o) => o !== org && levels.has(o)).sort();
+  if (others.length) {
+    const shown = others.slice(0, 10).map((o) => `"${o}"`).join(', ');
+    warnings.push(
+      `The dedicated user can see the security level of ${others.length} other organization(s): ${shown}${others.length > 10 ? ', …' : ''}. ` +
+        `Customers of "${org}" would see those tickets too.`,
+    );
+  }
+  return warnings;
 }
 
 /**

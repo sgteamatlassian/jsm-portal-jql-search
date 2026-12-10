@@ -29,6 +29,7 @@ import {
   buildScopeRules,
   grantsFromPermissions,
   MappingInputError,
+  mappingWarnings,
   MAX_GRANT_PROJECTS,
   normaliseOrgMappings,
   scopeProjectKeys,
@@ -60,6 +61,9 @@ import {
 } from './lib/publishing.js';
 import { panelSettingsOf } from './lib/panel.js';
 import { registerPanel } from './panel.js';
+import { requestWithToken as getAsDedicatedUser, tokenKey } from './read-user.js';
+import { audit, readAudit } from './audit.js';
+import { resolveAccess } from './lib/access.js';
 
 const ADMIN_MODULE_KEY = 'jql-portal-admin';
 const CONFIG_KEY = 'config';
@@ -880,6 +884,12 @@ resolver.define(
         throw new UserFacingError(`Author organization(s) not found in JSM: ${unknown.join(', ')}`);
       }
       authorOrgs = [...new Set(payload.authorOrgs)];
+      const mapped = dedicatedMappings(current).map((m) => m.org).filter((o) => authorOrgs.includes(o));
+      if (mapped.length) {
+        throw new UserFacingError(
+          `${mapped.join(', ')}: remove the dedicated user first. Members of an author organization use their own Jira access.`,
+        );
+      }
     }
 
     const config = { ...current, projectKeys, chartFields, authorOrgs };
@@ -1342,40 +1352,11 @@ resolver.define(
 
 const GRANT_TTL_MS = 10 * 60 * 1000;
 const GRANT_ERROR_TTL_MS = 2 * 60 * 1000;
-const tokenKey = (id) => `mapping-token:${id}`;
 const grantKey = (id) => `mapping-grants:${id}`;
 
 /** Mappings in the current format (older project-based mappings are ignored). */
 const dedicatedMappings = (config) => (config.orgMappings ?? []).filter((m) => m?.id && m.org && m.email);
 const publicMapping = (m) => ({ id: m.id, org: m.org, email: m.email, accountId: m.accountId, displayName: m.displayName });
-
-/** The site's own base URL (https://<site>.atlassian.net), for calls signed in as a dedicated user. */
-function siteBaseUrl() {
-  return cached('siteBaseUrl', async () => {
-    const res = await api.asApp().requestJira(route`/rest/api/3/serverInfo`, { headers: { Accept: 'application/json' } });
-    const { baseUrl } = await readJson(res, 'Read site URL');
-    const url = new URL(baseUrl);
-    if (url.protocol !== 'https:' || !url.hostname.endsWith('.atlassian.net')) throw new Error(`Unexpected site URL ${baseUrl}`);
-    return url.origin;
-  });
-}
-
-/** GET a Jira REST path signed in as a dedicated user (Basic auth with its API token). */
-async function getAsDedicatedUser(email, token, path) {
-  const res = await api.fetch(`${await siteBaseUrl()}${path}`, {
-    headers: {
-      Accept: 'application/json',
-      Authorization: `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`,
-    },
-    redirect: 'error',
-  });
-  if (res.status === 401 || res.status === 403) {
-    const err = new Error(`Dedicated user ${email}: HTTP ${res.status} on ${path.split('?')[0]}`);
-    err.auth = true;
-    throw err;
-  }
-  return readJson(res, `Dedicated user request ${path.split('?')[0]}`);
-}
 
 /** What a dedicated user can browse: [{ key, levels }], plus whether the project list was cut off. */
 async function readUserPermissions(email, token) {
@@ -1456,7 +1437,11 @@ resolver.define(
     await assertJiraAdmin(req);
     const config = await getConfig();
     const existing = dedicatedMappings(config);
-    const input = normaliseOrgMappings(req.payload?.orgMappings, { knownOrgNames: await getAllOrgNames(), existing });
+    const input = normaliseOrgMappings(req.payload?.orgMappings, {
+      knownOrgNames: await getAllOrgNames(),
+      existing,
+      authorOrgs: authorOrgsOf(config),
+    });
 
     // Verify every new token first, so a typo never replaces a working token.
     const saved = [];
@@ -1493,6 +1478,16 @@ resolver.define(
       `AUDIT mappings: admin ${req.context.accountId} saved ${orgMappings.length} dedicated user mapping(s)` +
         (orgMappings.length ? `: ${orgMappings.map((m) => `${m.org} -> ${m.accountId}`).join(', ')}` : ''),
     );
+    const before = new Map(existing.map((m) => [m.id, m]));
+    for (const m of saved) {
+      const prev = before.get(m.id);
+      if (!prev || m.token || prev.org !== m.org) {
+        await audit({ accountId: req.context.accountId, org: m.org, mode: 'admin', action: 'mapping-saved', target: m.accountId });
+      }
+    }
+    for (const m of existing) {
+      if (!keep.has(m.id)) await audit({ accountId: req.context.accountId, org: m.org, mode: 'admin', action: 'mapping-removed', target: m.accountId });
+    }
     return { orgMappings };
   }),
 );
@@ -1504,7 +1499,28 @@ resolver.define(
     await assertJiraAdmin(req);
     const m = dedicatedMappings(await getConfig()).find((x) => x.id === req.payload?.id);
     if (!m) throw new UserFacingError('This mapping no longer exists. Save the mappings first.');
-    return grantSummary(await getGrants(m, { fresh: true }));
+    const grants = await getGrants(m, { fresh: true });
+    const warnings = grants.error ? [] : mappingWarnings({ org: m.org, projectLevels: grants.projectLevels, allOrgNames: await getAllOrgNames() });
+    await audit({
+      accountId: req.context.accountId,
+      org: m.org,
+      mode: 'admin',
+      action: 'check-access',
+      target: m.accountId,
+      result: grants.error ? 'error' : 'ok',
+      detail: grants.error ?? (warnings.length ? `${warnings.length} warning(s)` : null),
+    });
+    return { ...grantSummary(grants), warnings };
+  }),
+);
+
+/** Admin: the access log (newest first, optionally one organization). */
+resolver.define(
+  'getAuditLog',
+  handle('Loading the access log', async (req) => {
+    await assertJiraAdmin(req);
+    const org = typeof req.payload?.org === 'string' && req.payload.org ? req.payload.org : null;
+    return readAudit({ org });
   }),
 );
 
@@ -1534,8 +1550,30 @@ resolver.define(
   }),
 );
 
+/**
+ * Whose Jira permissions the caller's request runs with (lib/access.js): { access, mapping } where mapping is
+ * the organization's dedicated user for access.mode 'read-user'. viewingAs: an organization already validated
+ * by resolveOrgs (authors only), or null.
+ */
+async function getCallerAccess(req, viewingAs = null) {
+  const { accountId, accountType } = req.context;
+  const [callerOrgNames, config] = await Promise.all([getCustomerOrgNames(accountId), getConfig()]);
+  const mappings = dedicatedMappings(config);
+  if (!accountType) console.warn('access: the platform did not report the account type; treating the caller as unlicensed');
+  const access = resolveAccess({
+    callerOrgNames,
+    authorOrgs: authorOrgsOf(config),
+    mappings,
+    licensed: accountType === 'licensed',
+    viewingAs,
+  });
+  return { access, mapping: access.mappingId ? mappings.find((m) => m.id === access.mappingId) : null };
+}
+
 // "Linked Requests" panel on portal requests (src/panel.js).
 registerPanel(resolver, {
+  getCallerAccess,
+  getChartContext,
   handle,
   UserFacingError,
   readJson,

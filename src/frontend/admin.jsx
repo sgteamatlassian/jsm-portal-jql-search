@@ -18,6 +18,7 @@ import { invoke } from '@forge/bridge';
 import { describeGadget, GadgetListEditor } from './gadgets';
 import { DashboardsSection, MappingsSection } from './admin-mappings';
 import { PanelSection } from './admin-panel';
+import { AuditSection } from './admin-audit';
 
 const call = (fn, payload) =>
   invoke(fn, payload).catch(() => ({ error: 'Something went wrong. Please try again.' }));
@@ -228,8 +229,11 @@ const App = () => {
           initialMappings={mappingConfig.orgMappings}
           orgNames={orgNames}
           needOrgs={() => setWantOrgs(true)}
+          authorOrgs={authorOrgs}
         />
       )}
+
+      <AuditSection call={call} orgNames={orgNames} needOrgs={() => setWantOrgs(true)} />
 
       {panelSettings && (
         <PanelSection
