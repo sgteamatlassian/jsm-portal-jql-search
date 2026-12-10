@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRestrictedJql, isIssueVisible } from '../src/lib/jql.js';
-import { buildScopeRules, grantsFromPermissions, MappingInputError, normaliseOrgMappings } from '../src/lib/mapping.js';
+import { browseGrant, browseHolders, buildScopeRules, grantsFromPermissions, MappingInputError, normaliseOrgMappings } from '../src/lib/mapping.js';
 
 const levels = ['Acme', 'Globex', 'SG'];
 const issue = (project, level) => ({ fields: { project: { key: project }, security: level ? { name: level } : null } });
@@ -104,4 +104,31 @@ test('dedicated user mappings are validated', () => {
       ),
     /already has a dedicated user/,
   );
+});
+
+test('only projects that name the dedicated user in Browse Projects count', () => {
+  const scheme = {
+    permissions: [
+      { permission: 'BROWSE_PROJECTS', holder: { type: 'user', parameter: 'acc-1' } },
+      { permission: 'BROWSE_PROJECTS', holder: { type: 'group', parameter: 'staff' } },
+      { permission: 'BROWSE_PROJECTS', holder: { type: 'projectRole', parameter: '10003' } },
+      { permission: 'BROWSE_PROJECTS', holder: { type: 'applicationRole' } },
+      { permission: 'CREATE_ISSUES', holder: { type: 'user', parameter: 'acc-2' } },
+    ],
+  };
+  const holders = browseHolders(scheme);
+  assert.equal(holders.length, 4);
+  assert.deepEqual(browseGrant({ holders, accountId: 'acc-1' }), { named: true, via: 'user' });
+  // Another permission of the scheme does not count.
+  const other = browseGrant({ holders, accountId: 'acc-2' });
+  assert.equal(other.named, false);
+  assert.match(other.reason, /any licensed user/);
+  assert.match(other.reason, /groups/);
+  // Added to a role as an individual: counts. Role members that are groups never reach roleActors.
+  assert.deepEqual(browseGrant({ holders, accountId: 'acc-2', roleActors: { 10003: ['acc-2'] } }), { named: true, via: 'role' });
+  assert.equal(browseGrant({ holders, accountId: 'acc-2', roleActors: { 10099: ['acc-2'] } }).named, false);
+  // Open to every licensed user only (team-managed "open" project), no account id, empty scheme: not named.
+  assert.equal(browseGrant({ holders: [{ type: 'applicationRole', parameter: null }], accountId: 'acc-1' }).named, false);
+  assert.equal(browseGrant({ holders, accountId: undefined }).named, false);
+  assert.equal(browseGrant({ holders: browseHolders({}), accountId: 'acc-1' }).named, false);
 });

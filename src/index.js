@@ -26,6 +26,8 @@ import {
   STANDARD_FIELDS,
 } from './lib/charts.js';
 import {
+  browseGrant,
+  browseHolders,
   buildScopeRules,
   grantsFromPermissions,
   MappingInputError,
@@ -61,10 +63,21 @@ import {
 } from './lib/publishing.js';
 import { panelSettingsOf } from './lib/panel.js';
 import { registerPanel } from './panel.js';
-import { ReadUserError, requestAsReadUser, requestWithToken as getAsDedicatedUser, tokenKey } from './read-user.js';
+import { ReadUserError, requestAsReadUser, requestWithToken as getAsDedicatedUser, siteBaseUrl, tokenKey } from './read-user.js';
 import { audit, readAudit } from './audit.js';
 import { MODE, READ_USER_FAILED_MESSAGE, resolveAccess } from './lib/access.js';
-import { MAX_COMMENTS, visibleComments } from './lib/panel.js';
+import { MAX_COMMENTS } from './lib/panel.js';
+import {
+  adfToBlocks,
+  commentViews,
+  fileSize,
+  MAX_COMMENTS_SCANNED,
+  MAX_FILE_BYTES,
+  MAX_INLINE_IMAGES,
+  portalAttachmentIds,
+  PREVIEW_DIRECT_BYTES,
+  visibleAttachments,
+} from './lib/attachments.js';
 
 const ADMIN_MODULE_KEY = 'jql-portal-admin';
 const CONFIG_KEY = 'config';
@@ -454,8 +467,8 @@ async function verifyAsReadUser(issues, scope) {
 }
 
 /** One page of a JQL search run as the app. Jira 400s become user-facing errors. */
-async function searchPage(jql, fields, maxResults, nextPageToken) {
-  const body = { jql, fields, maxResults, ...(nextPageToken ? { nextPageToken } : {}) };
+async function searchPage(jql, fields, maxResults, nextPageToken, expand) {
+  const body = { jql, fields, maxResults, ...(nextPageToken ? { nextPageToken } : {}), ...(expand ? { expand } : {}) };
   const res = await api.asApp().requestJira(route`/rest/api/3/search/jql`, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -1327,27 +1340,182 @@ async function approximateCount(finalJql) {
   }
 }
 
+/** Is a ticket of this scope read as the organization's dedicated user (not as the app)? */
+const readsAsReadUser = (scope, key) => Boolean(scope?.mapping) && needsReadUserCheck(scope)(key);
+
 /**
- * Comments customers may read on a ticket the scope already returned (see lib/panel.js visibleComments):
- * as the dedicated user for tickets that came through its rules, otherwise as the app.
+ * All comments of a ticket the scope already returned, with Jira's rendered text (which names the attachments
+ * a comment refers to): as the dedicated user for tickets that came through its rules, otherwise as the app.
+ * Returns { comments, complete }; complete is false if not every comment could be read.
  */
-async function getComments(key, scope) {
+async function getAllComments(key, scope) {
+  const comments = [];
   try {
-    const data = scope?.mapping && needsReadUserCheck(scope)(key)
-      ? await asReadUser(scope, `/rest/api/3/issue/${key}/comment?orderBy=-created&maxResults=${MAX_COMMENTS}`)
-      : await readJson(
-          await api.asApp().requestJira(route`/rest/api/3/issue/${key}/comment?orderBy=-created&maxResults=${MAX_COMMENTS}`, {
-            headers: { Accept: 'application/json' },
-          }),
-          'Load comments',
-        );
-    return visibleComments(data?.comments);
+    for (let startAt = 0; startAt < MAX_COMMENTS_SCANNED; startAt += 100) {
+      const path = `/rest/api/3/issue/${key}/comment?orderBy=-created&maxResults=100&startAt=${startAt}&expand=renderedBody`;
+      const page = readsAsReadUser(scope, key)
+        ? await asReadUser(scope, path)
+        : await readJson(await api.asApp().requestJira(assumeTrustedRoute(path), JSON_ACCEPT), 'Load comments');
+      comments.push(...(page?.comments ?? []));
+      if (!page?.comments?.length || comments.length >= (page.total ?? 0)) return { comments, complete: true };
+    }
+    return { comments, complete: false };
   } catch (e) {
     if (e instanceof ReadUserFailedError) throw e;
     console.warn(`comments of ${key} could not be read: ${e.message}`);
-    return [];
+    return { comments: [], complete: false };
   }
 }
+
+/** Ids of the attachments the portal shows for a request (as the app); none if they cannot be read. */
+async function getPortalAttachmentIds(key) {
+  const values = [];
+  try {
+    for (let start = 0; start < 500; ) {
+      const res = await api.asApp().requestJira(route`/rest/servicedeskapi/request/${key}/attachment?start=${start}&limit=50`, JSON_ACCEPT);
+      const page = await readJson(res, 'Load request attachments');
+      values.push(...(page.values ?? []));
+      if (page.isLastPage || !page.values?.length) break;
+      start = page.start + page.size;
+    }
+  } catch (e) {
+    console.warn(`portal attachments of ${key} could not be read: ${e.message}`);
+    return new Set();
+  }
+  return portalAttachmentIds(values);
+}
+
+const TICKET_FILES_TTL_MS = 60 * 1000;
+const TICKET_FILES_MAX = 200;
+/** Which files a caller may load from a ticket they just opened: `${accountId}|${viewAs}|${key}` -> entry. */
+const ticketFiles = new Map();
+const ticketFilesKey = (req, key) => JSON.stringify([req.context.accountId, req.payload?.viewAs ?? null, key]);
+
+/**
+ * A ticket with the caller's access, everything the read-only view and the file download need:
+ * { scope, ctx, issue, attachments, comments, descriptionHtml }. Throws "not found" if the caller may not see it.
+ */
+async function loadTicket(req, key, what) {
+  if (!ISSUE_KEY.test(key)) throw new UserFacingError('Invalid ticket key.');
+  const ctx = await getChartContext();
+  const scope = await getScope(req, req.payload?.viewAs, what, key);
+  const finalJql = buildRestrictedJql({ customerJql: `key = ${key}`, ...scope });
+  const notFound = new UserFacingError('This ticket does not exist or you are not allowed to see it.');
+  if (!finalJql) throw notFound;
+  const fields = [
+    'summary', 'status', 'issuetype', 'priority', 'created', 'updated', 'resolutiondate', 'duedate', 'assignee',
+    'reporter', 'fixVersions', 'components', 'labels', 'description', 'issuelinks', 'project', 'security', 'resolution',
+    'attachment',
+    ...ctx.customFields.map((c) => c.id),
+    ...(ctx.requestTypeField ? [ctx.requestTypeField] : []),
+  ];
+  let page;
+  try {
+    page = await searchPage(finalJql, fields, 1, undefined, 'renderedFields');
+  } catch (e) {
+    if (e instanceof ReadUserFailedError) throw e;
+    if (e instanceof UserFacingError) throw notFound; // e.g. key does not exist
+    throw e;
+  }
+  const found = (page.issues ?? []).filter((i) => i.key === key && isIssueVisible(i, scope));
+  const [issue] = await verifyAsReadUser(found, scope);
+  if (!issue) throw notFound;
+
+  const isServiceProject = (await getServiceDesks()).some((d) => d.projectKey === issue.fields.project?.key);
+  const [{ comments, complete }, portalIds] = await Promise.all([
+    getAllComments(key, scope),
+    isServiceProject ? getPortalAttachmentIds(key) : null,
+  ]);
+  const descriptionHtml = issue.renderedFields?.description ?? '';
+  const attachments = visibleAttachments({
+    attachments: issue.fields.attachment,
+    descriptionHtml,
+    comments,
+    commentsComplete: complete,
+    portalIds,
+  });
+  if (ticketFiles.size >= TICKET_FILES_MAX) ticketFiles.clear();
+  ticketFiles.set(ticketFilesKey(req, key), {
+    expires: Date.now() + TICKET_FILES_TTL_MS,
+    scope,
+    asReadUser: readsAsReadUser(scope, key),
+    files: new Map(attachments.map((a) => [a.id, a])),
+  });
+  return { scope, ctx, issue, attachments, comments, descriptionHtml };
+}
+
+/** The bytes of one Jira REST path, as the scope's dedicated user or as the app: { buffer, type } or null. */
+async function fetchBytes(entry, path) {
+  let res;
+  if (entry.asReadUser) {
+    const { mapping } = entry.scope;
+    try {
+      const token = await kvs.getSecret(tokenKey(mapping.id));
+      if (!token) throw new ReadUserError('missing-token', `No API token stored for the dedicated user of ${mapping.org}`);
+      res = await api.fetch(`${await siteBaseUrl()}${path}`, {
+        headers: { Accept: '*/*', Authorization: `Basic ${Buffer.from(`${mapping.email}:${token}`).toString('base64')}` },
+        redirect: 'error',
+      });
+      if (res.status === 401) throw new ReadUserError('auth', `Dedicated user ${mapping.email}: HTTP 401 on ${path.split('?')[0]}`, 401);
+    } catch (e) {
+      if (e instanceof ReadUserError) throw await readUserFailed(entry.scope, e);
+      throw e;
+    }
+  } else {
+    res = await api.asApp().requestJira(assumeTrustedRoute(path), { headers: { Accept: '*/*' } });
+  }
+  if (!res.ok) {
+    console.warn(`file ${path.split('?')[0]}: HTTP ${res.status}`);
+    return null;
+  }
+  const length = Number(res.headers.get('content-length'));
+  if (length > MAX_FILE_BYTES) return null;
+  const buffer = Buffer.from(await res.arrayBuffer());
+  if (buffer.length > MAX_FILE_BYTES) return null;
+  return { buffer, type: (res.headers.get('content-type') ?? '').split(';')[0].trim() };
+}
+
+/**
+ * One attachment of a ticket for the read-only view: { name, mimeType, dataUri }. Only files the ticket view
+ * listed for this caller (loadTicket) are served, read with the same access as the ticket. size: 'thumb' and
+ * 'view' return a preview (large images scaled down by Jira), 'full' the file itself.
+ */
+resolver.define(
+  'attachmentFile',
+  handle('Loading the file', async (req) => {
+    requireCustomer(req);
+    const key = String(req.payload?.key ?? '');
+    const id = String(req.payload?.id ?? '');
+    const size = ['thumb', 'view'].includes(req.payload?.size) ? req.payload.size : 'full';
+    if (!ISSUE_KEY.test(key) || !/^\d{1,15}$/.test(id)) throw new UserFacingError('Invalid file.');
+    let entry = ticketFiles.get(ticketFilesKey(req, key));
+    if (!entry || entry.expires < Date.now()) {
+      await loadTicket(req, key, 'attachment');
+      entry = ticketFiles.get(ticketFilesKey(req, key));
+    }
+    const file = entry?.files.get(id);
+    if (!file) throw new UserFacingError('This file does not exist or you are not allowed to see it.');
+    if (size === 'full' && entry.scope.auditEntry) {
+      await audit({ ...entry.scope.auditEntry, action: 'attachment', target: `${key}/${id}`, detail: file.filename });
+    }
+
+    const tooLarge = new UserFacingError(`This file is too large to open here (${fileSize(file.size)}).`);
+    let data = null;
+    if (size !== 'full' && file.image && (size === 'thumb' || file.size > PREVIEW_DIRECT_BYTES)) {
+      const px = size === 'thumb' ? 160 : 1400;
+      data = await fetchBytes(entry, `/rest/api/3/attachment/thumbnail/${id}?redirect=false&fallbackToDefault=false&width=${px}&height=${px}`);
+      if (data && !data.type.startsWith('image/')) data = null;
+    }
+    if (!data) {
+      if (file.tooLarge) throw tooLarge;
+      data = await fetchBytes(entry, `/rest/api/3/attachment/content/${id}?redirect=false`);
+      if (data && file.image) data.type = file.mimeType;
+      else if (data) data.type = 'application/octet-stream';
+    }
+    if (!data) throw new UserFacingError('This file could not be loaded.');
+    return { name: file.filename, mimeType: data.type, dataUri: `data:${data.type};base64,${data.buffer.toString('base64')}` };
+  }),
+);
 
 /** One page of a "Filter results" table gadget, in the viewer's scope. */
 resolver.define(
@@ -1401,40 +1569,24 @@ resolver.define(
   'issueDetail',
   handle('Loading the ticket', async (req) => {
     const key = String(req.payload?.key ?? '');
-    if (!ISSUE_KEY.test(key)) throw new UserFacingError('Invalid ticket key.');
-    const ctx = await getChartContext();
-    const scope = await getScope(req, req.payload?.viewAs, 'ticket detail', key);
-    const finalJql = buildRestrictedJql({ customerJql: `key = ${key}`, ...scope });
-    const notFound = new UserFacingError('This ticket does not exist or you are not allowed to see it.');
-    if (!finalJql) throw notFound;
-    const fields = [
-      'summary', 'status', 'issuetype', 'priority', 'created', 'updated', 'resolutiondate', 'duedate', 'assignee',
-      'reporter', 'fixVersions', 'components', 'labels', 'description', 'issuelinks', 'project', 'security', 'resolution',
-      ...ctx.customFields.map((c) => c.id),
-      ...(ctx.requestTypeField ? [ctx.requestTypeField] : []),
-    ];
-    let page;
-    try {
-      page = await searchPage(finalJql, fields, 1);
-    } catch (e) {
-      if (e instanceof ReadUserFailedError) throw e;
-      if (e instanceof UserFacingError) throw notFound; // e.g. key does not exist
-      throw e;
-    }
-    const found = (page.issues ?? []).filter((i) => i.key === key && isIssueVisible(i, scope));
-    const [issue] = await verifyAsReadUser(found, scope);
-    if (!issue) throw notFound;
+    const { scope, ctx, issue, attachments, comments, descriptionHtml } = await loadTicket(req, key, 'ticket detail');
     const f = issue.fields;
     const links = linkedIssues(issue);
-    const [visible, target, icons, comments] = await Promise.all([
+    const [visible, target, icons] = await Promise.all([
       visibleKeys(links.map((l) => l.key), scope),
       linkTargets(),
       iconsFor([issue]),
-      getComments(key, scope),
     ]);
+    // Embedded screenshots appear only inside text that is shown; the budget is shared by the whole ticket.
+    const files = new Map(attachments.map((a) => [a.id, a]));
+    const budget = { images: MAX_INLINE_IMAGES, chars: 20000 };
+    const descriptionBlocks = f.description ? adfToBlocks(f.description, descriptionHtml, files, budget) : [];
+    budget.chars = 200000;
     return {
       key,
-      comments,
+      comments: commentViews(comments, files, budget, MAX_COMMENTS),
+      attachments,
+      descriptionBlocks,
       ...target(key),
       summary: f.summary ?? '',
       type: { name: f.issuetype?.name ?? '', id: f.issuetype?.id ?? null },
@@ -1468,21 +1620,58 @@ resolver.define(
 //
 // The admin stores, per organization, a dedicated Jira user's email + API token. The token lives in Forge
 // secret storage (never in the config, never sent back to the browser). With it the app reads, AS THAT USER,
-// which projects the user can browse and which security levels it can see there (cached for GRANT_TTL_MS);
+// which projects the user can browse and which security levels it can see there (cached for GRANT_TTL_MS).
+// Only projects that name the user individually in Browse Projects count (namedInBrowse);
 // customers of the organization get those tickets on top of their own requests (getScope). Searching runs as
 // the app, so paging, sorting and totals cover both; every ticket found this way is then checked as the
 // dedicated user (verifyAsReadUser), and the ticket view reads its comments as that user.
 
 const GRANT_TTL_MS = 10 * 60 * 1000;
 
+const GRANT_RULE = 'named-in-browse'; // cached grants from an older rule are not reused
 const grantKey = (id) => `mapping-grants:${id}`;
 
 /** Mappings in the current format (older project-based mappings are ignored). */
 const dedicatedMappings = (config) => (config.orgMappings ?? []).filter((m) => m?.id && m.org && m.email);
 const publicMapping = (m) => ({ id: m.id, org: m.org, email: m.email, accountId: m.accountId, displayName: m.displayName });
 
-/** What a dedicated user can browse: [{ key, levels }], plus whether the project list was cut off. */
+const JSON_ACCEPT = { headers: { Accept: 'application/json' } };
+
+/**
+ * Is `accountId` named individually in the Browse Projects permission of a project (lib/mapping.js browseGrant)?
+ * Read as the app: the permission scheme and, only if the user is not named there directly, the individual
+ * members of the project roles that hold Browse Projects. Anything that cannot be read counts as not named.
+ */
+async function namedInBrowse(key, accountId) {
+  try {
+    const scheme = await readJson(
+      await api.asApp().requestJira(route`/rest/api/3/project/${key}/permissionscheme?expand=permissions`, JSON_ACCEPT),
+      'Read permission scheme',
+    );
+    const holders = browseHolders(scheme);
+    const direct = browseGrant({ holders, accountId });
+    if (direct.named) return direct;
+    const roleIds = [...new Set(holders.filter((h) => h.type === 'projectRole' && h.parameter).map((h) => String(h.parameter)))];
+    const roleActors = {};
+    await Promise.all(
+      roleIds.map(async (id) => {
+        const role = await readJson(await api.asApp().requestJira(route`/rest/api/3/project/${key}/role/${id}`, JSON_ACCEPT), 'Read project role');
+        roleActors[id] = (role.actors ?? []).map((a) => a.actorUser?.accountId).filter(Boolean);
+      }),
+    );
+    return browseGrant({ holders, accountId, roleActors });
+  } catch (e) {
+    console.warn(`mapping: Browse Projects of ${key} could not be read: ${e.message}`);
+    return { named: false, reason: 'its permissions could not be read (see the app log)' };
+  }
+}
+
+/**
+ * What a dedicated user grants: [{ key, levels }] for the projects it can browse AND is named in individually,
+ * the browsable projects left out ([{ key, reason }]), and whether the project list was cut off.
+ */
 async function readUserPermissions(email, token) {
+  const { accountId } = await getAsDedicatedUser(email, token, '/rest/api/3/myself');
   const keys = [];
   let truncated = false;
   for (let startAt = 0; ; startAt += 50) {
@@ -1496,18 +1685,20 @@ async function readUserPermissions(email, token) {
   }
   const projects = keys.slice(0, MAX_GRANT_PROJECTS);
   const out = [];
+  const excluded = [];
   for (let i = 0; i < projects.length; i += 10) {
-    out.push(
-      ...(await Promise.all(
-        projects.slice(i, i + 10).map(async (key) => {
-          // "Returns all issue security levels for the project that the user has access to."
-          const r = await getAsDedicatedUser(email, token, `/rest/api/3/project/${encodeURIComponent(key)}/securitylevel`);
-          return { key, levels: (r.levels ?? []).map((l) => l.name) };
-        }),
-      )),
+    const chunk = await Promise.all(
+      projects.slice(i, i + 10).map(async (key) => {
+        const grant = await namedInBrowse(key, accountId);
+        if (!grant.named) return { key, reason: grant.reason };
+        // "Returns all issue security levels for the project that the user has access to."
+        const r = await getAsDedicatedUser(email, token, `/rest/api/3/project/${encodeURIComponent(key)}/securitylevel`);
+        return { key, levels: (r.levels ?? []).map((l) => l.name) };
+      }),
     );
+    for (const p of chunk) (p.levels ? out : excluded).push(p);
   }
-  return { projectLevels: out, truncated };
+  return { projectLevels: out, excluded, truncated };
 }
 
 /**
@@ -1518,7 +1709,7 @@ async function getGrantRules(scope) {
   const { mapping } = scope;
   const now = Date.now();
   const hit = await kvs.get(grantKey(mapping.id));
-  if (hit && hit.email === mapping.email && hit.expires > now && Array.isArray(hit.projectLevels)) {
+  if (hit && hit.rule === GRANT_RULE && hit.email === mapping.email && hit.expires > now && Array.isArray(hit.projectLevels)) {
     return grantsFromPermissions(hit.projectLevels);
   }
   let permissions;
@@ -1531,7 +1722,7 @@ async function getGrantRules(scope) {
     throw e;
   }
   if (permissions.truncated) console.warn(`mapping ${mapping.org}: dedicated user can browse more than ${MAX_GRANT_PROJECTS} projects; cut off`);
-  await kvs.set(grantKey(mapping.id), { email: mapping.email, projectLevels: permissions.projectLevels, expires: now + GRANT_TTL_MS });
+  await kvs.set(grantKey(mapping.id), { rule: GRANT_RULE, email: mapping.email, projectLevels: permissions.projectLevels, expires: now + GRANT_TTL_MS });
   return grantsFromPermissions(permissions.projectLevels);
 }
 
@@ -1541,8 +1732,8 @@ async function getGrants(mapping) {
   try {
     const token = await kvs.getSecret(tokenKey(mapping.id));
     if (!token) throw new Error(`No API token stored for the dedicated user of ${mapping.org}`);
-    const { projectLevels, truncated } = await readUserPermissions(mapping.email, token);
-    return { projectLevels, truncated, checked };
+    const { projectLevels, excluded, truncated } = await readUserPermissions(mapping.email, token);
+    return { projectLevels, excluded, truncated, checked };
   } catch (e) {
     console.error(`mapping ${mapping.org}: reading the dedicated user's permissions failed: ${e.message}`);
     return {
@@ -1558,6 +1749,7 @@ const grantSummary = (g) => ({
   error: g.error ?? null,
   truncated: Boolean(g.truncated),
   projects: (g.projectLevels ?? []).map((p) => ({ key: p.key, levels: p.levels })),
+  excluded: (g.excluded ?? []).map((p) => ({ key: p.key, reason: p.reason })),
 });
 
 /**

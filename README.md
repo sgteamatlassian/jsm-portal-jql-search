@@ -118,8 +118,13 @@ managed in Jira, not in the app. An organization switches over as soon as the us
 - **Jira setup per dedicated user:** a Jira Software license and Browse on the software projects it should show
   (e.g. the PR project), with the security levels customers may see. It needs **no access to the service
   projects**: customers reach their own requests through the portal and the classic rule. It must not be a member
-  of another organization's level or of internal levels (e.g. "SG-internal"). Projects that are open to every
-  licensed user (e.g. team-managed projects with open access) are visible to it too, and so to the customers.
+  of another organization's level or of internal levels (e.g. "SG-internal").
+- **Only projects that name the user count** (`namedInBrowse` in `src/index.js`, `browseGrant` in
+  `src/lib/mapping.js`). A project the user can browse is used only if its Browse Projects permission names the
+  user **individually**: granted to the user itself, or to a project role the user was added to as an individual
+  member. Access through a group, "any licensed user" (e.g. team-managed projects with open access) or a public
+  grant does not count, so such projects stay out. The app reads the permission scheme and the role members as
+  the app; a project whose permissions can't be read is left out.
 - **One search for both parts** (`getScope` in `src/index.js`, `buildScopeRules` in `src/lib/mapping.js`). Using the
   token, the app reads **as that user** which projects it can browse (`/rest/api/3/project/search?action=browse`)
   and which security levels it can see in each (`/rest/api/3/project/{key}/securitylevel`). In each project the
@@ -151,8 +156,23 @@ managed in Jira, not in the app. An organization switches over as soon as the us
 - Saving logs `AUDIT mappings: … SG -> <accountId>` and writes access log entries.
 - Every Reporting call for an organization with a dedicated user writes one access log entry (action `search`,
   `table`, `charts`, `field values` or `ticket detail`, with the JQL or ticket key), so a dashboard writes one per gadget.
-- **Check access** lists the projects and levels the user can see and warns when it can see a level named like
-  another organization.
+- **Check access** lists the projects and levels that are used, the browsable projects that are **not used** with
+  the reason, and warns when the user can see a level named like another organization.
+- **Attachments and embedded screenshots in the ticket view** (`src/lib/attachments.js`, `loadTicket` and
+  `attachmentFile` in `src/index.js`). Customers have no Jira login, so files are loaded through the app with the
+  same access that showed the ticket (the dedicated user, or the app for the classic rule).
+  - Screenshots embedded in the description or a comment are shown in place, only inside text that is shown.
+    The text names a file by a media id; Jira's rendered text (`renderedFields`, `renderedBody`) carries the
+    attachment ids. Files are rendered as links that also carry the media id (exact match); images come in the
+    same order as in the text and are matched by order and file name. Embedded non-image files show as a link.
+  - The **Attachments** list leaves out files that are referenced only in comments customers may not read. If a
+    ticket has more than 500 comments or they can't all be read, only files referenced in shown text are listed.
+    On service project tickets the list is exactly what the portal shows for the request.
+  - A file with no reference in any text is listed.
+  - Only files the ticket view listed for the caller are served (remembered for 60 seconds per caller and
+    ticket; otherwise the ticket is checked again). Files over 3 MB can't be opened; large images are previewed
+    scaled down by Jira. Images open in an overlay, other files download. At most 40 images are shown in place
+    per ticket and 100 files listed. Opening or downloading a file writes an access log entry (`attachment`).
 
 ## Access rules and access log (shared layer)
 
@@ -414,6 +434,12 @@ IR rules, settings validation).
       SGSD requests and SLV project tickets in one list with paging, sorting and totals; "SG-internal" tickets
       absent; the Links column, charts and the ticket view work; revoking the token shows the error.
 - [ ] Comments in the Reporting ticket view: only unrestricted, non-internal ones.
+- [ ] Named in Browse Projects (never deployed): Check access for SLV lists `SLV` as used and `EEF`, `NAME`, `PRO`
+      as not used; view as SLV no longer returns `EEF` tickets; a user added individually to a project role counts.
+      The app must be allowed to read permission schemes and role members (otherwise every project is left out).
+- [ ] Attachments in the Reporting ticket view (never deployed): the list, thumbnails, screenshots in place in
+      description and comments, the overlay, a download, a file over 3 MB, and a file that is only in a restricted
+      comment (must not appear). Loading file content with `redirect=false` as the app and as the dedicated user.
 - [ ] Inline ticket view with ← Back (needs a dedicated user mapping), Update filter, filter charts below the table.
 - [ ] Dashboards as a portal-only customer; three side-by-side charts per row on a wide screen; publish/recommend a dashboard and open it as a recipient; view-as with a
       mapping of another organization (must not apply; covered by unit tests).

@@ -5,7 +5,8 @@
 // service projects the organization's customers can see. The dedicated user needs no access to the service
 // projects: the organization's own requests always come from the classic rule (service projects + level named
 // like the organization). The app signs in as that user to read which projects it can browse and, per project,
-// which security levels it can see. Those become extra scope rules ("grants") on top of the classic rule, so
+// which security levels it can see. Only projects that name the user individually in Browse Projects count
+// (browseGrant), so projects open to every licensed user stay out. Those become extra scope rules ("grants") on top of the classic rule, so
 // one search (run as the app) covers both. Every ticket found through a grant is then checked against Jira
 // as the dedicated user before it is shown (src/index.js verifyAsReadUser).
 import { matchingLevelNames } from './jql.js';
@@ -72,6 +73,41 @@ export function mappingWarnings({ org, projectLevels, allOrgNames }) {
     );
   }
   return warnings;
+}
+
+const HOLDER_LABELS = {
+  group: 'groups',
+  projectRole: 'project roles',
+  applicationRole: 'any licensed user',
+  anyone: 'anyone (public)',
+  user: 'other users',
+};
+
+/** Who holds Browse Projects in a permission scheme (REST: expand=permissions): [{ type, parameter }]. */
+export function browseHolders(scheme) {
+  return (scheme?.permissions ?? [])
+    .filter((p) => p?.permission === 'BROWSE_PROJECTS' && p.holder?.type)
+    .map((p) => ({ type: p.holder.type, parameter: p.holder.parameter ?? p.holder.value ?? null }));
+}
+
+/**
+ * Is the dedicated user named individually in a project's Browse Projects permission? Only then does the
+ * project count for its organization. Named means: granted to the user itself, or to a project role the user
+ * was added to as an individual (roleActors: { roleId: [accountIds added as users] }). Access through a group,
+ * "any licensed user" or a public grant does not count, so projects open to everyone stay out.
+ * Returns { named: true, via: 'user' | 'role' } or { named: false, reason }.
+ */
+export function browseGrant({ holders, accountId, roleActors = {} }) {
+  const list = holders ?? [];
+  if (accountId && list.some((h) => h.type === 'user' && h.parameter === accountId)) return { named: true, via: 'user' };
+  if (accountId && list.some((h) => h.type === 'projectRole' && (roleActors[h.parameter] ?? []).includes(accountId))) {
+    return { named: true, via: 'role' };
+  }
+  const others = [...new Set(list.map((h) => HOLDER_LABELS[h.type] ?? h.type))].sort();
+  return {
+    named: false,
+    reason: `the user is not named in Browse Projects${others.length ? ` (granted to: ${others.join(', ')})` : ''}`,
+  };
 }
 
 /**

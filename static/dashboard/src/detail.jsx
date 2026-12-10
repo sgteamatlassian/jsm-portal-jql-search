@@ -1,6 +1,66 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { call, dateTime } from './api';
 import { TicketLink } from './table';
+
+const fileSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+
+/** One attachment as an image, loaded through the app when it scrolls into view. size: 'thumb' | 'view'. */
+function FileImage({ file, size, load, onOpen }) {
+  const ref = useRef(null);
+  const [state, setState] = useState({});
+
+  useEffect(() => {
+    let active = true;
+    const start = () => load(file.id, size).then((r) => active && setState(r.error ? { error: r.error } : { src: r.dataUri }));
+    if (typeof IntersectionObserver === 'undefined') {
+      start();
+      return () => {
+        active = false;
+      };
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        observer.disconnect();
+        start();
+      }
+    });
+    observer.observe(ref.current);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [file.id, size]);
+
+  if (state.src) {
+    return (
+      <button className={`image-button ${size}`} onClick={() => onOpen(file)} title={`Open ${file.name}`}>
+        <img src={state.src} alt={file.name} />
+      </button>
+    );
+  }
+  return (
+    <span ref={ref} className={`image-wait ${size}`}>
+      {state.error ? `${file.name}: ${state.error}` : size === 'thumb' ? '…' : `Loading ${file.name}…`}
+    </span>
+  );
+}
+
+/** Text with the screenshots and files embedded in it. */
+function Blocks({ blocks, load, onOpen }) {
+  return blocks.map((b, i) => {
+    if (b.type === 'image') return <FileImage key={i} file={b} size="view" load={load} onOpen={onOpen} />;
+    if (b.type === 'file') {
+      return (
+        <div key={i}>
+          <button className="link" onClick={() => onOpen(b)}>
+            {b.name}
+          </button>
+        </div>
+      );
+    }
+    return <div key={i}>{b.text}</div>;
+  });
+}
 
 /**
  * Read-only ticket view inside the app, for tickets without a portal page (mapped projects).
@@ -9,18 +69,38 @@ import { TicketLink } from './table';
 export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
+  const [opened, setOpened] = useState(null); // { name, loading } | { name, error } | { name, dataUri, image }
+
+  const load = (id, size) => call('attachmentFile', { key: ticketKey, id, size, viewAs: viewAs || undefined });
+
+  /** Images open in an overlay, other files are downloaded. */
+  const open = async (file) => {
+    const name = file.name ?? file.filename;
+    setOpened({ name, loading: true });
+    const r = await load(file.id, 'full');
+    if (r.error) return setOpened({ name, error: r.error });
+    if (r.mimeType.startsWith('image/')) return setOpened({ name, dataUri: r.dataUri, image: true });
+    const a = document.createElement('a');
+    a.href = r.dataUri;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setOpened(null);
+  };
 
   useEffect(() => {
     setData(null);
     setError(null);
+    setOpened(null);
     call('issueDetail', { key: ticketKey, viewAs: viewAs || undefined }).then((r) => (r.error ? setError(r.error) : setData(r)));
   }, [ticketKey, viewAs]);
 
   useEffect(() => {
-    const onKey = (e) => e.key === 'Escape' && onClose();
+    const onKey = (e) => e.key === 'Escape' && (opened ? setOpened(null) : onClose());
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, opened]);
 
   const icon = data?.type?.id && data.icons?.[data.type.id];
 
@@ -69,10 +149,38 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
                 </>
               )}
             </dl>
-            {data.description && (
+            {(data.descriptionBlocks?.length > 0 || data.description) && (
               <>
                 <h3>Description</h3>
-                <div className="description">{data.description}</div>
+                <div className="description">
+                  {data.descriptionBlocks?.length ? <Blocks blocks={data.descriptionBlocks} load={load} onOpen={open} /> : data.description}
+                </div>
+              </>
+            )}
+            {(data.attachments ?? []).length > 0 && (
+              <>
+                <h3>Attachments</h3>
+                <table className="attachments">
+                  <tbody>
+                    {data.attachments.map((a) => (
+                      <tr key={a.id}>
+                        <td className="thumb-cell">{a.image && <FileImage file={{ id: a.id, name: a.filename }} size="thumb" load={load} onOpen={open} />}</td>
+                        <td>
+                          {a.tooLarge ? (
+                            <span title="Too large to open here">{a.filename}</span>
+                          ) : (
+                            <button className="link" onClick={() => open(a)}>
+                              {a.filename}
+                            </button>
+                          )}
+                        </td>
+                        <td>{fileSize(a.size)}{a.tooLarge ? ' (too large to open here)' : ''}</td>
+                        <td>{dateTime(a.created)}</td>
+                        <td>{a.author}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </>
             )}
             <h3>Comments</h3>
@@ -82,12 +190,32 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
                 <div className="comment-head">
                   {c.author} · {dateTime(c.created)}
                 </div>
-                <div className="comment-body">{c.text}</div>
+                <div className="comment-body">{c.blocks?.length ? <Blocks blocks={c.blocks} load={load} onOpen={open} /> : c.text}</div>
               </div>
             ))}
           </>
         )}
       </div>
+      {opened && (
+        <div className="lightbox" role="dialog" aria-label={opened.name} onClick={() => setOpened(null)}>
+          <div className="lightbox-box" onClick={(e) => e.stopPropagation()}>
+            <div className="lightbox-head">
+              <span>{opened.name}</span>
+              {opened.dataUri && (
+                <a href={opened.dataUri} download={opened.name}>
+                  Download
+                </a>
+              )}
+              <button className="subtle" onClick={() => setOpened(null)}>
+                Close
+              </button>
+            </div>
+            {opened.loading && <p>Loading…</p>}
+            {opened.error && <div className="msg error">{opened.error}</div>}
+            {opened.image && <img src={opened.dataUri} alt={opened.name} />}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

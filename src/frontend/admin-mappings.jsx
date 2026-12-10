@@ -16,7 +16,7 @@ import {
 
 const newId = () => `n-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 
-/** One line per project the dedicated user can browse: "KEY (levels: A, B)". */
+/** One line per project the dedicated user grants ("KEY: levels"), then the browsable projects that are not used. */
 function GrantList({ check }) {
   if (!check) return null;
   if (check.error) {
@@ -31,12 +31,23 @@ function GrantList({ check }) {
       <Stack space="space.050">
         <Text>
           {check.projects.length
-            ? `The dedicated user can browse ${check.projects.length} project(s). Customers of this organization also see these tickets (without a security level, or with one of the listed levels):`
-            : 'The dedicated user cannot browse any project, so customers of this organization only see their own requests.'}
+            ? `The dedicated user is named in Browse Projects of ${check.projects.length} project(s). Customers of this organization also see these tickets (without a security level, or with one of the listed levels):`
+            : 'The dedicated user is not named in Browse Projects of any project, so customers of this organization only see their own requests.'}
         </Text>
         {check.projects.map((p) => (
           <Text key={p.key}>
             {p.key}: {p.levels.length ? `no level, ${p.levels.join(', ')}` : 'only tickets without a security level'}
+          </Text>
+        ))}
+        {(check.excluded ?? []).length > 0 && (
+          <Text>
+            Not used, although the user can browse them. To include a project, add the user itself to Browse
+            Projects, or add it as an individual member of a project role that has Browse Projects:
+          </Text>
+        )}
+        {(check.excluded ?? []).map((p) => (
+          <Text key={`x-${p.key}`}>
+            {p.key}: {p.reason}
           </Text>
         ))}
         {check.truncated && <Text>Only the first 200 projects are used.</Text>}
@@ -119,8 +130,10 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
       <Heading size="small">Organization → dedicated user</Heading>
       <Text>
         Give an organization a dedicated Jira user (for example portal-acme@yourcompany.com). Control what it may
-        see with normal Jira permissions: project roles or permission schemes (Browse projects) and issue security
-        levels. Customers of the organization then see every ticket that user can see, on top of their own
+        see with normal Jira permissions: name the user in Browse Projects (directly, or as an individual member of
+        a project role that has it) and use issue security levels. Projects the user only reaches through a group
+        or because they are open to every licensed user are not used. Customers of the organization then see every
+        ticket that user can see in those projects, on top of their own
         requests, in search, filters, dashboards, links and the Linked Requests panel, whether or not they have a
         Jira license. The user needs no access to the service project: the organization's own requests are found
         through their security level. Tickets without a portal page open in a read-only view inside the app.
