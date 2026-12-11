@@ -20,6 +20,8 @@ import { DashboardsSection, MappingsSection } from './admin-mappings';
 import { PanelSection } from './admin-panel';
 import { AuditSection } from './admin-audit';
 import { Expand } from './expand';
+import { AssetPreview } from './admin-assets';
+import { ASSET_FIELD_TYPE } from '../lib/assets.js';
 
 const call = (fn, payload) =>
   invoke(fn, payload).catch(() => ({ error: 'Something went wrong. Please try again.' }));
@@ -44,8 +46,11 @@ const App = () => {
   const [chartFieldIds, setChartFieldIds] = useState([]);
   const [chartFieldNames, setChartFieldNames] = useState({}); // id -> name (from saved config)
   const [customFields, setCustomFields] = useState(null); // loaded on demand
+  const [savedAssetIds, setSavedAssetIds] = useState([]); // approved fields known to be asset fields
   const [mappingConfig, setMappingConfig] = useState(null); // { orgMappings }
   const [panelSettings, setPanelSettings] = useState(null);
+
+  const takeAssetFields = (chartFields) => setSavedAssetIds(chartFields.filter((c) => c.asset).map((c) => c.id));
 
   useEffect(() => {
     call('getAdminConfig').then((res) => {
@@ -60,6 +65,7 @@ const App = () => {
       setPanelSettings(res.config.panel);
       setChartFieldIds(res.config.chartFields.map((c) => c.id));
       setChartFieldNames(Object.fromEntries(res.config.chartFields.map((c) => [c.id, c.name])));
+      takeAssetFields(res.config.chartFields);
     });
   }, []);
 
@@ -111,6 +117,7 @@ const App = () => {
     setPresets(res.presets);
     setChartFieldIds(res.config.chartFields.map((c) => c.id));
     setChartFieldNames(Object.fromEntries(res.config.chartFields.map((c) => [c.id, c.name])));
+    takeAssetFields(res.config.chartFields);
     setAuthorOrgs(res.config.authorOrgs);
     setDirty(false);
     setSaved(true);
@@ -148,6 +155,10 @@ const App = () => {
   const cfName = (id) => chartFieldNames[id] ?? customFields?.find((f) => f.id === id)?.name ?? id;
   // Fields offered in gadgets: standard + currently selected custom fields.
   const gadgetFields = [...standardFields, ...chartFieldIds.map((id) => ({ id, label: cfName(id) }))];
+  // Approved fields that are asset fields: flagged in the saved configuration, or known from the loaded field list.
+  const assetFields = chartFieldIds
+    .filter((id) => savedAssetIds.includes(id) || customFields?.find((f) => f.id === id)?.type === ASSET_FIELD_TYPE)
+    .map((id) => ({ id, name: cfName(id) }));
   const cfOptions = [
     ...new Map(
       [...(customFields ?? []), ...chartFieldIds.map((id) => ({ id, name: cfName(id), type: '' }))].map((f) => [
@@ -307,6 +318,13 @@ const App = () => {
           value={cfOptions.filter((o) => chartFieldIds.includes(o.value))}
           onFocus={loadCustomFields}
           onChange={(values) => change(() => setChartFieldIds((values ?? []).map((v) => v.value)))}
+        />
+        <AssetPreview
+          fields={assetFields}
+          unsaved={assetFields.some((f) => !savedAssetIds.includes(f.id))}
+          call={call}
+          orgNames={orgNames}
+          needOrgs={() => setWantOrgs(true)}
         />
       </Expand>
 

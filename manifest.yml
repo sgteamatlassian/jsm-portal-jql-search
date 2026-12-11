@@ -60,6 +60,7 @@ permissions:
     - manage:jira-configuration # list issue security levels
     - manage:jira-project # legacy security scheme API (fallback)
     - storage:app # admin configuration
+    - read:cmdb-object:jira # names of assets (e.g. Product) and the assets of an organization
   external:
     fetch:
       backend:

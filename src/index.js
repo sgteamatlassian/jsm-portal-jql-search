@@ -83,6 +83,20 @@ import {
   visibleAttachments,
 } from './lib/attachments.js';
 import { buildSuggestData } from './lib/suggest.js';
+import {
+  ASSET_FIELD_TYPE,
+  assetIds,
+  blankOtherWorkTypes,
+  changeAql,
+  CHANGE_WORK_TYPE,
+  changeIdsAql,
+  contextNamesFor,
+  idsAql,
+  MAX_ASSET_VALUES,
+  nameAssetValues,
+  selectQueries,
+  usedAssetIds,
+} from './lib/assets.js';
 
 const ADMIN_MODULE_KEY = 'jql-portal-admin';
 const CONFIG_KEY = 'config';
@@ -384,12 +398,12 @@ async function getScope(req, viewAs, what = 'search', target = null) {
       grantsByOrg: { [access.org]: grants },
     });
     console.info(`scope: dedicated user of 1 org, ${rules.length} rule(s), ${scopeProjectKeys(rules).length} project(s)`);
-    return { ...scope, rules };
+    return { ...scope, rules, orgs: [access.org] };
   }
   // No dedicated user (or an author's own access): the classic rule, run as the app.
   const rules = buildScopeRules({ orgs, baseProjectKeys: projectKeys, allLevelNames: await getAllSecurityLevelNames() });
   console.info(`scope: ${orgs.length} org(s), ${rules.length} rule(s), ${scopeProjectKeys(rules).length} project(s)`);
-  return { rules };
+  return { rules, orgs };
 }
 
 const READ_CACHE_TTL_MS = 60 * 1000;
@@ -616,8 +630,245 @@ async function addToOrgIndex(orgNames, entry) {
 /** Context for field resolution: request type field id + admin-selected custom fields. */
 async function getChartContext() {
   const [requestTypeField, config] = await Promise.all([getRequestTypeFieldId(), getConfig()]);
-  return { requestTypeField, customFields: config.chartFields ?? [] };
+  let customFields = config.chartFields ?? [];
+  // Fields approved before asset fields were supported carry no flag yet: look their type up.
+  if (customFields.some((c) => c.asset === undefined)) {
+    const types = new Map((await getCustomFields().catch(() => [])).map((f) => [f.id, f.type]));
+    customFields = customFields.map((c) => (c.asset === undefined ? { ...c, asset: types.get(c.id) === ASSET_FIELD_TYPE } : c));
+  }
+  return { requestTypeField, customFields };
 }
+
+// ---- Assets (JSM objects) ----
+
+const ASSET_TTL_MS = 10 * 60 * 1000;
+const assetNames = new Map(); // asset id -> { expires, name } (this instance only)
+const assetQueries = new Map(); // AQL -> { expires, result }
+
+/** The site's Assets workspace id, or null when the site has no Assets. */
+function assetsWorkspaceId() {
+  return cached('assetsWorkspace', async () => {
+    const res = await api.asApp().requestJira(route`/rest/servicedeskapi/assets/workspace`, { headers: { Accept: 'application/json' } });
+    const json = await readJson(res, 'Assets workspace');
+    return json?.values?.[0]?.workspaceId ?? null;
+  });
+}
+
+/** Assets matching an Assets query, read as the app: { total, objects: [{ id, name }] } (at most `max` objects). */
+async function assetsAql(aql, max = MAX_ASSET_VALUES) {
+  const workspace = await assetsWorkspaceId();
+  if (!workspace) throw new Error('This site has no Assets workspace.');
+  const objects = [];
+  let total = 0;
+  for (let startAt = 0; startAt < max; startAt += 100) {
+    const res = await api
+      .asApp()
+      .requestJira(route`/jsm/assets/workspace/${workspace}/v1/object/aql?startAt=${startAt}&maxResults=${Math.min(100, max - startAt)}&includeAttributes=false`, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ qlQuery: aql }),
+      });
+    const page = await readJson(res, 'Assets query');
+    const values = page?.values ?? [];
+    for (const o of values) objects.push({ id: String(o.id), name: String(o.label ?? o.name ?? ''), type: String(o.objectType?.name ?? '') });
+    total = Number(page?.total ?? objects.length);
+    if (values.length < 100 || page?.isLast) break;
+  }
+  return { total, objects };
+}
+
+/**
+ * Give the asset fields of the issues their names (in place), for tables, charts and the ticket view. Only
+ * approved asset fields are touched. If Assets can't be read the values stay empty and a warning is logged.
+ */
+async function nameAssets(issues) {
+  const fieldIds = (await getChartContext()).customFields.filter((c) => c.asset).map((c) => c.id);
+  if (!fieldIds.length || !issues?.length) return issues;
+  blankOtherWorkTypes(issues, await changeOnlyFieldIds());
+  const now = Date.now();
+  const names = new Map();
+  const missing = [];
+  for (const id of usedAssetIds(issues, fieldIds)) {
+    const hit = assetNames.get(id);
+    if (hit && hit.expires > now) names.set(id, hit.name);
+    else missing.push(id);
+  }
+  try {
+    for (let i = 0; i < missing.length; i += 100) {
+      const { objects } = await assetsAql(idsAql(missing.slice(i, i + 100)), 100);
+      if (assetNames.size > 20000) assetNames.clear();
+      for (const o of objects) {
+        names.set(o.id, o.name);
+        assetNames.set(o.id, { expires: now + ASSET_TTL_MS, name: o.name });
+      }
+    }
+  } catch (e) {
+    console.warn(`assets: names could not be read: ${e.message}`);
+  }
+  return nameAssetValues(issues, fieldIds, names);
+}
+
+/** An Assets query whose result is kept for ten minutes: { total, objects }. Throws if Assets refuses it. */
+async function cachedAql(aql, max = MAX_ASSET_VALUES) {
+  const key = `${max}:${aql}`;
+  const hit = assetQueries.get(key);
+  if (hit && hit.expires > Date.now()) return hit.result;
+  const result = await assetsAql(aql, max);
+  if (assetQueries.size > 1000) assetQueries.clear();
+  assetQueries.set(key, { expires: Date.now() + ASSET_TTL_MS, result });
+  return result;
+}
+
+/** Every entry of a paged Jira list, read as the app (at most 20 pages of 100). */
+async function allPages(path, what) {
+  const values = [];
+  for (let page = 0; page < 20; page += 1) {
+    const res = await api.asApp().requestJira(assumeTrustedRoute(`${path}?startAt=${values.length}&maxResults=100`), JSON_ACCEPT);
+    const json = await readJson(res, what);
+    values.push(...(json?.values ?? []));
+    if (json?.isLast !== false || !json?.values?.length) break;
+  }
+  return values;
+}
+
+/** The contexts of a custom field and which projects they belong to. */
+function fieldContexts(fieldId) {
+  return cached(`assetContexts:${fieldId}`, async () => {
+    const [contexts, mapping] = await Promise.all([
+      allPages(`/rest/api/3/field/${fieldId}/context`, 'Field contexts'),
+      allPages(`/rest/api/3/field/${fieldId}/context/projectmapping`, 'Field context projects'),
+    ]);
+    return { contexts, mapping };
+  });
+}
+
+/** Jira's id of a project, or null. */
+function projectIdOf(key) {
+  return cached(`projectId:${key}`, async () => {
+    const res = await api.asApp().requestJira(route`/rest/api/3/project/${key}?expand=none`, JSON_ACCEPT);
+    return res.ok ? String((await res.json())?.id ?? '') || null : null;
+  });
+}
+
+const ASSET_MAX_CONTEXTS = 12;
+const ASSET_MAX_ORGS = 5;
+
+/**
+ * "Project Specific Select Field": the assets of the field's contexts for the given projects. Returns
+ * { names, from } where from lists the contexts that have an asset type.
+ */
+async function selectAssets(field, projectKeys, orgs) {
+  const ids = (await Promise.all(projectKeys.map(projectIdOf))).filter(Boolean);
+  const { contexts, mapping } = await fieldContexts(field.id);
+  const names = new Set();
+  const from = [];
+  for (const context of contextNamesFor(contexts, mapping, ids).slice(0, ASSET_MAX_CONTEXTS)) {
+    const q = selectQueries(field.name, context);
+    // A type whose assets list organizations is only for the organizations named on each asset.
+    const restricted = (await cachedAql(q.restricted, 1)).total > 0;
+    const results = restricted ? await Promise.all(orgs.map((org) => cachedAql(q.forOrg(org)))) : [await cachedAql(q.all)];
+    const found = results.flatMap((r) => r.objects);
+    if (found.length || restricted) from.push(restricted ? `${context} (by organization)` : context);
+    found.forEach((o) => names.add(o.name));
+  }
+  return { names, from };
+}
+
+/** The asset types of "SGSD Change Assets" a field is used with, learnt from a few tickets that have a value. */
+function changeTypesOf(field) {
+  return cached(`assetChangeTypes:${field.id}`, async () => {
+    const number = field.id.replace('customfield_', '');
+    const page = await searchPage(`cf[${number}] is not EMPTY ORDER BY updated DESC`, [field.id], 5);
+    const aql = changeIdsAql([...new Set((page?.issues ?? []).flatMap((i) => assetIds(i.fields?.[field.id])))]);
+    return aql ? [...new Set((await cachedAql(aql, 20)).objects.map((o) => o.type).filter(Boolean))] : [];
+  });
+}
+
+/**
+ * The approved asset fields that take their assets from "SGSD Change Assets". They are for the work type
+ * "Change" only. If that can't be found out for a field (logged), the field is treated like any other.
+ */
+async function changeOnlyFieldIds() {
+  const fields = (await getChartContext()).customFields.filter((c) => c.asset && /^customfield_\d+$/.test(c.id));
+  const flags = await Promise.all(
+    fields.map((f) =>
+      changeTypesOf(f).then(
+        (types) => types.length > 0,
+        (e) => {
+          console.warn(`assets: schema of ${f.name} could not be read: ${String(e.message).slice(0, 200)}`);
+          return false;
+        },
+      ),
+    ),
+  );
+  return fields.filter((_, i) => flags[i]).map((f) => f.id);
+}
+
+/** Search fields plus the work type, which fields for one work type only are checked against. */
+const withWorkType = (fields) => (fields.includes('issuetype') ? fields : [...fields, 'issuetype']);
+
+/** "SGSD Change Assets": the assets of the customer named like the organization. Returns { names, from }. */
+async function changeAssets(field, orgs) {
+  const names = new Set();
+  const from = [];
+  for (const type of await changeTypesOf(field)) {
+    const queries = orgs.map((org) => changeAql(type, org)).filter(Boolean);
+    if (!queries.length) continue;
+    from.push(`${type} of the customer`);
+    for (const r of await Promise.all(queries.map((q) => cachedAql(q)))) r.objects.forEach((o) => names.add(o.name));
+  }
+  return { names, from };
+}
+
+/**
+ * Names of the assets of an asset field that belong to the organizations (seen through the given projects),
+ * and where they come from: { names: [...], from: [...] }. Empty when the field follows neither schema or
+ * Assets can't be read (logged).
+ */
+async function assetValuesFor(field, { orgs, projectKeys }) {
+  const some = (orgs ?? []).slice(0, ASSET_MAX_ORGS);
+  if (!/^customfield_\d+$/.test(field.id) || !some.length) return { names: [], from: [] };
+  try {
+    let found = await selectAssets(field, projectKeys ?? [], some);
+    if (!found.names.size) found = await changeAssets(field, some);
+    return { names: [...found.names].sort((a, b) => a.localeCompare(b)), from: found.from };
+  } catch (e) {
+    console.warn(`assets: values of ${field.name} could not be read: ${String(e.message).slice(0, 300)}`);
+    return { names: [], from: [] };
+  }
+}
+
+/** The projects an organization's customers can search (service projects plus those of its dedicated user). */
+async function projectKeysOfOrg(org, accountId) {
+  const config = await getConfig();
+  const { projectKeys = [] } = config;
+  const mapping = dedicatedMappings(config).find((m) => m.org === org);
+  const allLevelNames = await getAllSecurityLevelNames();
+  if (!mapping) return scopeProjectKeys(buildScopeRules({ orgs: [org], baseProjectKeys: projectKeys, allLevelNames }));
+  const scope = { mapping, auditEntry: { accountId, org, mode: MODE.READ_USER, action: 'asset preview', target: null }, baseProjects: projectKeys };
+  const grants = await getGrantRules(scope);
+  return scopeProjectKeys(buildScopeRules({ orgs: [org], baseProjectKeys: projectKeys, allLevelNames, grantsByOrg: { [org]: grants } }));
+}
+
+/** Admin: which assets each approved asset field offers the customers of one organization. Read only. */
+resolver.define(
+  'previewAssets',
+  handle('Reading the assets', async (req) => {
+    await assertJiraAdmin(req);
+    const org = String(req.payload?.org ?? '').trim();
+    if (!org || !(await getAllOrgNames()).includes(org)) throw new UserFacingError('Choose an organization.');
+    const fields = (await getChartContext()).customFields.filter((c) => c.asset);
+    const changeOnly = await changeOnlyFieldIds();
+    const projectKeys = (await projectKeysOfOrg(org, req.context.accountId)).slice(0, SUGGEST_MAX_PROJECTS);
+    const results = await Promise.all(
+      fields.map(async (f) => {
+        const { names, from } = await assetValuesFor(f, { orgs: [org], projectKeys });
+        return { id: f.id, name: f.name, total: names.length, names: names.slice(0, 100), from, onlyType: changeOnly.includes(f.id) ? CHANGE_WORK_TYPE : null };
+      }),
+    );
+    return { org, projects: projectKeys, fields: results };
+  }),
+);
 
 const allowedFieldIds = (ctx) => [...Object.keys(STANDARD_FIELDS), ...ctx.customFields.map((c) => c.id)];
 
@@ -646,13 +897,14 @@ async function fetchScopedIssues(finalJql, fields, scope) {
   let token;
   let more = true;
   while (more && issues.length < CHART_ISSUE_CAP) {
-    const page = await searchPage(finalJql, fields, Math.min(500, CHART_ISSUE_CAP - issues.length), token);
+    const page = await searchPage(finalJql, withWorkType(fields), Math.min(500, CHART_ISSUE_CAP - issues.length), token);
     issues.push(...(page.issues ?? []));
     token = page.nextPageToken;
     more = !page.isLast && Boolean(token) && (page.issues ?? []).length > 0;
   }
   const allowed = scope ? await verifyAsReadUser(issues.filter((i) => isIssueVisible(i, scope)), scope) : issues;
   const visible = allowed.slice(0, CHART_ISSUE_CAP);
+  await nameAssets(visible);
   return { visible, more };
 }
 
@@ -965,9 +1217,7 @@ resolver.define(
     const projectKeys = [...new Set(requested.filter((k) => typeof k === 'string' && known.has(k)))];
 
     const requestedCf = Array.isArray(payload.chartFieldIds) ? payload.chartFieldIds : (current.chartFields ?? []).map((c) => c.id);
-    const chartFields = customFields
-      .filter((f) => requestedCf.includes(f.id))
-      .map(({ id, name }) => ({ id, name }));
+    const chartFields = customFields.filter((f) => requestedCf.includes(f.id)).map(({ id, name, type }) => ({ id, name, asset: type === ASSET_FIELD_TYPE }));
 
     const allowed = allowedFieldIds({ requestTypeField, customFields: chartFields });
     const presets = normalisePresets(rawPresets, orgNames).map((p, i) => {
@@ -1425,6 +1675,7 @@ async function loadTicket(req, key, what) {
   const found = (page.issues ?? []).filter((i) => i.key === key && isIssueVisible(i, scope));
   const [issue] = await verifyAsReadUser(found, scope);
   if (!issue) throw notFound;
+  await nameAssets([issue]);
 
   const isServiceProject = (await getServiceDesks()).some((d) => d.projectKey === issue.fields.project?.key);
   const [{ comments, complete }, portalIds] = await Promise.all([
@@ -1635,7 +1886,7 @@ resolver.define(
   'jqlSuggestions',
   handle('Loading suggestions', async (req) => {
     requireCustomer(req);
-    const [scope, ctx] = await Promise.all([getScope(req, req.payload?.viewAs, 'suggestions'), getChartContext()]);
+    const [scope, ctx, changeOnly] = await Promise.all([getScope(req, req.payload?.viewAs, 'suggestions'), getChartContext(), changeOnlyFieldIds()]);
     const projects = scopeProjectKeys(scope.rules ?? []).filter((k) => /^[A-Z][A-Z0-9_]{1,19}$/.test(k)).sort();
     const base = new Set(scope.baseProjects ?? projects);
     const some = projects.slice(0, SUGGEST_MAX_PROJECTS);
@@ -1661,7 +1912,14 @@ resolver.define(
         priorities,
         resolutions,
       },
-      customFields: ctx.customFields,
+      customFields: await Promise.all(
+        ctx.customFields.map(async (c) => ({
+          id: c.id,
+          name: c.name,
+          values: c.asset ? (await assetValuesFor(c, { orgs: scope.orgs, projectKeys: some })).names : [],
+          onlyType: changeOnly.includes(c.id) ? CHANGE_WORK_TYPE : null,
+        })),
+      ),
     });
   }),
 );
@@ -1681,10 +1939,11 @@ resolver.define(
 
     const token = typeof p.pageToken === 'string' && p.pageToken.length < 2000 ? p.pageToken : undefined;
     const [page, total] = await Promise.all([
-      searchPage(finalJql, tableFields(table.columns, ctx), table.pageSize, token),
+      searchPage(finalJql, withWorkType(tableFields(table.columns, ctx)), table.pageSize, token),
       token ? Promise.resolve(null) : approximateCount(finalJql),
     ]);
     const issues = await verifyAsReadUser((page.issues ?? []).filter((i) => isIssueVisible(i, scope)), scope);
+    await nameAssets(issues);
     const wantLinks = table.columns.includes('links');
     const linked = wantLinks ? issues.flatMap(linkedIssues) : [];
     const [visible, target, icons] = await Promise.all([

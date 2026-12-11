@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applySuggestion, buildSuggestData, jqlContext, jqlWord, suggestionsFor } from '../src/lib/suggest.js';
+import { applySuggestion, buildSuggestData, jqlAllowsWorkType, jqlContext, jqlWord, suggestionsFor } from '../src/lib/suggest.js';
 
 const data = buildSuggestData({
   lists: {
@@ -24,6 +24,45 @@ test('suggestion data: system fields, sorted unique values, approved custom fiel
   assert.deepEqual(data.fields.find((f) => f.name === 'resolution').values, ['Unresolved']);
   assert.deepEqual(data.fields.find((f) => f.name === 'component').values, []);
   assert.deepEqual(data.fields.find((f) => f.name === 'Urgency').aliases, ['cf[10407]']);
+  const withAssets = buildSuggestData({ customFields: [{ id: 'customfield_10463', name: 'Product', values: ['TSW-APP', 'AEGIS', 'AEGIS'] }] });
+  const product = withAssets.fields.find((f) => f.name === 'Product');
+  assert.deepEqual([product.kind, product.values], ['list', ['AEGIS', 'TSW-APP']], 'asset fields bring their values');
+  assert.equal('onlyType' in product, false);
+  assert.deepEqual(suggestionsFor(jqlContext('Product = '), withAssets).map((x) => x.insert), ['AEGIS', '"TSW-APP"']);
+});
+
+test('fields for one work type are not suggested once the query names another work type', () => {
+  for (const [q, ok] of [
+    ['', true],
+    ['project = SGSD AND status = Open', true],
+    ['type = Change', true],
+    ['issuetype = "change" AND status = Open', true],
+    ['type in (IR, Change)', true],
+    ['type = IR OR type = Change', true],
+    ['type = IR', false],
+    ['project = SGSD AND issuetype in (IR, "RF")', false],
+    ['type != Change', false],
+    ['type not in (Change, IR)', false],
+    ['type != IR', true],
+    ['summary ~ "type = IR"', true],
+    ['type = ', true],
+  ]) {
+    assert.equal(jqlAllowsWorkType(q, 'Change'), ok, q);
+  }
+  const data = buildSuggestData({
+    customFields: [
+      { id: 'customfield_10155', name: 'Product (SGSD)', values: ['GEM', 'INFRA'], onlyType: 'Change' },
+      { id: 'customfield_10463', name: 'Product', values: ['AEGIS'] },
+    ],
+  });
+  const labels = (q) => suggestionsFor(jqlContext(q), data, q).map((s) => s.label);
+  assert.deepEqual(labels('type = Change AND Prod'), ['Product (SGSD)', 'Product']);
+  assert.deepEqual(labels('Prod'), ['Product (SGSD)', 'Product'], 'no work type named: offered');
+  assert.deepEqual(labels('type = IR AND Prod'), ['Product']);
+  assert.deepEqual(labels('type = Change AND "Product (SGSD)" = '), ['GEM', 'INFRA']);
+  assert.deepEqual(labels('type = IR AND "Product (SGSD)" = '), []);
+  assert.deepEqual(labels('type = IR AND Product = '), ['AEGIS']);
+  assert.deepEqual(labels('type = RF ORDER BY Prod'), ['Product']);
 });
 
 test('context: field, operator, value, keyword', () => {

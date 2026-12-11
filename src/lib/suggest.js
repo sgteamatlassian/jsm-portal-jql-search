@@ -52,7 +52,9 @@ const clean = (list, max = MAX_VALUES_PER_FIELD) =>
 /**
  * Suggestion data for one viewer: { fields: [{ name, kind, values, aliases }] }.
  * lists: { projects, statuses, types, priorities, resolutions, components, versions } (arrays of names; a missing
- * list means "no value suggestions for that field"). customFields: admin-approved fields [{ id, name }].
+ * list means "no value suggestions for that field"). customFields: admin-approved fields [{ id, name, values? }];
+ * values are given for asset fields (the assets of the viewer's organization); onlyType names the one work
+ * type a field is for (see jqlAllowsWorkType).
  */
 export function buildSuggestData({ lists = {}, customFields = [] } = {}) {
   const fields = SYSTEM_FIELDS.map((f) => ({
@@ -68,7 +70,8 @@ export function buildSuggestData({ lists = {}, customFields = [] } = {}) {
     const m = /^customfield_(\d+)$/.exec(String(c?.id ?? ''));
     if (!name || !m || taken.has(name.toLowerCase())) continue;
     taken.add(name.toLowerCase());
-    fields.push({ name, kind: 'any', aliases: [`cf[${m[1]}]`], values: [] });
+    const values = clean(c.values);
+    fields.push({ name, kind: values.length ? 'list' : 'any', aliases: [`cf[${m[1]}]`], values, ...(c.onlyType ? { onlyType: String(c.onlyType) } : {}) });
   }
   return { fields };
 }
@@ -124,6 +127,46 @@ function tokenize(text) {
 }
 
 const NOTHING = { kind: null };
+
+/**
+ * Whether a query leaves room for tickets of the given work type: true unless it names work types
+ * (issuetype / type =, in) and none of them is this one, or it rules this one out (!=, not in). Used to hide
+ * fields that are for one work type only; it is a reading of the text, not a full JQL evaluation.
+ */
+export function jqlAllowsWorkType(text, workType) {
+  const want = String(workType ?? '').toLowerCase();
+  const tokens = tokenize(String(text ?? ''));
+  const value = (t) => (t && (t.type === 'word' || t.type === 'string') ? unquote(t.text).toLowerCase() : null);
+  let named = false;
+  let included = false;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const name = value(tokens[i]);
+    if (name !== 'issuetype' && name !== 'type') continue;
+    let j = i + 1;
+    let negative = false;
+    let values = [];
+    if (tokens[j]?.type === 'op' && (tokens[j].text === '=' || tokens[j].text === '!=')) {
+      negative = tokens[j].text === '!=';
+      values = [value(tokens[j + 1])];
+    } else {
+      if (value(tokens[j]) === 'not') {
+        negative = true;
+        j += 1;
+      }
+      if (value(tokens[j]) !== 'in' || tokens[j + 1]?.type !== '(') continue;
+      for (j += 2; j < tokens.length && tokens[j].type !== ')'; j += 1) if (tokens[j].type !== ',') values.push(value(tokens[j]));
+    }
+    values = values.filter(Boolean);
+    if (!values.length) continue;
+    if (negative) {
+      if (values.includes(want)) return false;
+    } else {
+      named = true;
+      if (values.includes(want)) included = true;
+    }
+  }
+  return !named || included;
+}
 
 /**
  * What is being typed at `cursor` in `text`:
@@ -276,10 +319,14 @@ function matching(entries, prefix) {
   return out.length === 1 && out[0].label.toLowerCase() === p ? [] : out;
 }
 
-/** Suggestions for a context: [{ label, insert, hint? }]. */
-export function suggestionsFor(context, data) {
+/**
+ * Suggestions for a context: [{ label, insert, hint? }]. text: the whole query; fields that are for one work
+ * type only are left out (with their values) when the query names another work type.
+ */
+export function suggestionsFor(context, data, text = '') {
   if (!context?.kind) return [];
-  const fields = data?.fields ?? [];
+  const usable = (f) => !f?.onlyType || jqlAllowsWorkType(text, f.onlyType);
+  const fields = (data?.fields ?? []).filter(usable);
   switch (context.kind) {
     case 'field':
       return matching(
@@ -303,6 +350,7 @@ export function suggestionsFor(context, data) {
     case 'value': {
       if (context.empty) return matching([{ label: 'EMPTY', insert: 'EMPTY' }], context.prefix);
       const f = findField(data, context.field);
+      if (!usable(f)) return [];
       return matching(
         (f?.values ?? []).map((v) => ({ label: v, insert: jqlWord(v, true) })),
         context.prefix,

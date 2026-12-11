@@ -74,7 +74,7 @@ export function JqlInput({ value, onChange, onEnter, viewAs }) {
   });
 
   const context = open && data ? jqlContext(value, cursor) : null;
-  const list = context ? suggestionsFor(context, data) : [];
+  const list = context ? suggestionsFor(context, data, value) : [];
   const sync = (el) => setCursor(el.selectionStart ?? el.value.length);
 
   const take = (s) => {

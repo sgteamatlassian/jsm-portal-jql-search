@@ -282,6 +282,38 @@ resolver `jqlSuggestions`:
 Suggestions only help typing. What a search returns is restricted exactly as before; a customer can still type
 any field or value by hand.
 
+## Asset fields (e.g. Product)
+
+Fields of the type "Assets objects" can be approved like any other custom field (admin page → Approved fields).
+A ticket only carries the ids of its assets, so the app reads the names from Assets (scope
+`read:cmdb-object:jira`, as the app; `src/lib/assets.js` + the Assets part of `src/index.js`):
+
+- **Names on tickets**: table columns, charts and the read-only ticket view show the asset names of approved
+  asset fields, for the tickets the viewer can see anyway. If Assets can't be read, the values stay empty and a
+  warning is logged.
+- **Which assets belong to an organization** (suggested as values in the JQL field, at most 300 per field, kept
+  for 10 minutes). Jira keeps a filter per field context, but an app cannot read it (tested: the app, the
+  admin through the app and a dedicated user are all refused). The app therefore follows how the two asset
+  schemas of this site are built; nothing is configured on the admin page:
+  - **"Project Specific Select Field"**: one asset type per field and context, named
+    `<field name> - <context name>`; names over 50 characters were cut to 41 characters plus `~` and a code and
+    are found by their start. The app reads the field's contexts and their projects (public API), takes the
+    contexts of the projects the organization can see (service projects plus those of its dedicated user; a
+    project without its own context uses the global one) and returns the assets with `Disabled != true`. If
+    assets of a type list organizations (attribute `Organizations`, e.g. `Product - SGSD Product`), only the
+    assets naming the organization are returned.
+  - **"SGSD Change Assets"**: used when the first schema gives nothing. The asset type is learnt from a few
+    tickets that have a value in the field. Customer: the customer named like the organization; Product: its
+    products; Component: the components of those products; security_level: the one named like the organization.
+    A customer whose name matches no organization (today AZL, TEST) is offered to nobody.
+    Fields of this schema are for the work type **Change** only: on tickets of another work type their values
+    are not shown (table columns, charts, ticket view), and the fields and their values are not suggested once
+    the query names another work type (`type = IR`); without a work type in the query they are offered.
+  - Fields of other schemas get no suggestions; the value can still be typed.
+  - A context whose filter in Jira deviates from this naming is not followed. **Show assets** on the admin page
+    (Approved fields) shows what one organization gets per approved asset field and from which contexts.
+- This only feeds suggestions. What a search returns stays restricted as before.
+
 ## Saved filters
 
 Filters only store a name and JQL. Every filter runs through the same visibility rule, so a filter
