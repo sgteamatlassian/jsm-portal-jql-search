@@ -60,7 +60,7 @@ export function OrgPicker({ orgNames, value, onChange, emptyLabel }) {
   );
 }
 
-function ColumnsEditor({ columns, available, onChange }) {
+export function ColumnsEditor({ columns, available, onChange }) {
   const label = (id) => available.find((c) => c.id === id)?.label ?? id;
   const rest = available.filter((c) => !columns.includes(c.id));
   const move = (i, d) => {
@@ -73,7 +73,7 @@ function ColumnsEditor({ columns, available, onChange }) {
       <ol>
         {columns.map((c, i) => (
           <li key={c}>
-            <span>{label(c) === 'T' ? 'Type (icon)' : label(c) === 'P' ? 'Priority' : label(c)}</span>
+            <span>{label(c) === 'P' ? 'Priority' : label(c)}</span>
             <span>
               <button className="subtle icon" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">
                 ↑
@@ -93,7 +93,7 @@ function ColumnsEditor({ columns, available, onChange }) {
           <option value="">+ Add column…</option>
           {rest.map((c) => (
             <option key={c.id} value={c.id}>
-              {c.label === 'T' ? 'Type (icon)' : c.label === 'P' ? 'Priority' : c.label}
+              {c.label === 'P' ? 'Priority' : c.label}
             </option>
           ))}
         </select>
@@ -277,7 +277,7 @@ function GadgetEditor({ gadget, index, count, context, filters, viewAs, onChange
                 <option value="">JQL order</option>
                 {sortable.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.label === 'T' ? 'Type' : c.label === 'P' ? 'Priority' : c.label}
+                    {c.label === 'P' ? 'Priority' : c.label}
                   </option>
                 ))}
               </select>

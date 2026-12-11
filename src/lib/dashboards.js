@@ -21,10 +21,10 @@ export class DashboardInputError extends Error {}
  * Value shapes (see cellValue): text, date, user, list, status, type, links.
  */
 export const STANDARD_COLUMNS = {
-  type: { label: 'T', fields: ['issuetype'], sort: 'issuetype' },
+  type: { label: 'Work type', fields: ['issuetype'], sort: 'issuetype' },
   key: { label: 'Key', fields: [], sort: 'key' },
   summary: { label: 'Summary', fields: ['summary'], sort: 'summary' },
-  priority: { label: 'P', fields: ['priority'], sort: 'priority' },
+  priority: { label: 'Priority', fields: ['priority'], sort: 'priority' },
   status: { label: 'Status', fields: ['status'], sort: 'status' },
   requestType: { label: 'Request type', fields: (ctx) => (ctx.requestTypeField ? [ctx.requestTypeField] : []), sort: null },
   created: { label: 'Created', fields: ['created'], sort: 'created' },
@@ -54,11 +54,18 @@ export function availableColumns(ctx) {
     ...Object.entries(STANDARD_COLUMNS)
       .filter(([id]) => id !== 'requestType' || ctx.requestTypeField)
       .map(([id, c]) => ({ id, label: c.label, sortable: Boolean(c.sort) })),
-    ...(ctx.customFields ?? []).map((c) => ({ id: c.id, label: c.name, sortable: true })),
+    ...(ctx.customFields ?? []).map((c) => ({ id: c.id, label: c.name, sortable: true, ...(c.asset ? { asset: true } : {}) })),
   ];
 }
 
 const isCustomColumn = (id, ctx) => (ctx.customFields ?? []).some((c) => c.id === id);
+const isAssetColumn = (id, ctx) => (ctx.customFields ?? []).some((c) => c.id === id && c.asset);
+
+/** Names of an asset field's values, one per asset: ['AEGIS', 'UPAM']. */
+export function assetValueNames(raw) {
+  if (raw === null || raw === undefined || raw === '') return [];
+  return (Array.isArray(raw) ? raw : [raw]).map(customCell).filter(Boolean);
+}
 
 /** JQL ORDER BY for a validated sort, built only from the whitelist above. */
 export function orderByFor(sort, ctx) {
@@ -130,7 +137,10 @@ export function cellValue(id, issue, ctx) {
     case 'components': return names(f.components);
     case 'labels': return f.labels ?? [];
     case 'links': return [];
-    default: return isCustomColumn(id, ctx) ? customCell(f[id]) : '';
+    default:
+      if (!isCustomColumn(id, ctx)) return '';
+      // Asset fields: one entry per asset, shown as tags.
+      return isAssetColumn(id, ctx) ? assetValueNames(f[id]) : customCell(f[id]);
   }
 }
 
@@ -142,6 +152,29 @@ export function linkedIssues(issue) {
     if (o?.key && /^[A-Z][A-Z0-9_]+-\d+$/.test(o.key)) {
       out.push({ key: o.key, done: o.fields?.status?.statusCategory?.key === 'done' });
     }
+  }
+  return out;
+}
+
+/**
+ * Linked tickets for the ticket view: [{ key, relation, summary, type: { name, id }, status: { name, category }, done }].
+ * `relation` is the link as read from this ticket ("blocks", "is blocked by"). The caller shows only
+ * the ones the viewer may see.
+ */
+export function linkedIssueDetails(issue) {
+  const out = [];
+  for (const l of issue.fields?.issuelinks ?? []) {
+    const o = l.outwardIssue ?? l.inwardIssue;
+    if (!o?.key || !/^[A-Z][A-Z0-9_]+-\d+$/.test(o.key)) continue;
+    const category = o.fields?.status?.statusCategory?.key ?? '';
+    out.push({
+      key: o.key,
+      relation: (l.outwardIssue ? l.type?.outward : l.type?.inward) ?? '',
+      summary: o.fields?.summary ?? '',
+      type: { name: o.fields?.issuetype?.name ?? '', id: o.fields?.issuetype?.id ?? null },
+      status: { name: o.fields?.status?.name ?? '', category },
+      done: category === 'done',
+    });
   }
   return out;
 }

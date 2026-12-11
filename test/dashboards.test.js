@@ -6,11 +6,14 @@ import {
   cellValue,
   DashboardInputError,
   DEFAULT_COLUMNS,
+  linkedIssueDetails,
   linkedIssues,
+  STANDARD_COLUMNS,
   normaliseDashboard,
   orderByFor,
   tableFields,
 } from '../src/lib/dashboards.js';
+import { resolveField } from '../src/lib/charts.js';
 
 const ctx = { requestTypeField: 'customfield_10010', customFields: [{ id: 'customfield_200', name: 'External Reference' }] };
 const chartFields = ['status', 'priority'];
@@ -83,4 +86,41 @@ test('fields, cells and links', () => {
 test('ADF to text', () => {
   const doc = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Hello' }, { type: 'hardBreak' }, { type: 'text', text: 'world' }] }] };
   assert.equal(adfToText(doc), 'Hello\nworld\n');
+});
+
+test('linked tickets for the ticket view carry relation, summary and status', () => {
+  const issue = {
+    fields: {
+      issuelinks: [
+        { type: { inward: 'is blocked by', outward: 'blocks' }, outwardIssue: { key: 'SLV-2', fields: { summary: 'Two', issuetype: { name: 'PR', id: '7' }, status: { name: 'Done', statusCategory: { key: 'done' } } } } },
+        { type: { inward: 'is blocked by', outward: 'blocks' }, inwardIssue: { key: 'SLV-3', fields: { summary: 'Three', status: { name: 'Open', statusCategory: { key: 'new' } } } } },
+        { type: { inward: 'x', outward: 'y' }, outwardIssue: { key: 'bad key' } },
+      ],
+    },
+  };
+  assert.deepEqual(linkedIssueDetails(issue), [
+    { key: 'SLV-2', relation: 'blocks', summary: 'Two', type: { name: 'PR', id: '7' }, status: { name: 'Done', category: 'done' }, done: true },
+    { key: 'SLV-3', relation: 'is blocked by', summary: 'Three', type: { name: '', id: null }, status: { name: 'Open', category: 'new' }, done: false },
+  ]);
+  assert.deepEqual(linkedIssueDetails({ fields: {} }), []);
+});
+
+test('the work type is a named column and a chart field', () => {
+  assert.equal(STANDARD_COLUMNS.type.label, 'Work type');
+  assert.deepEqual(cellValue('type', { fields: { issuetype: { name: 'Bug', id: '1' } } }, ctx), { name: 'Bug', id: '1' });
+  const field = resolveField('workType', ctx);
+  assert.equal(field.label, 'Work type');
+  assert.deepEqual(field.fields, ['issuetype']);
+  assert.deepEqual(field.values({ issuetype: { name: 'Change' } }), ['Change']);
+});
+
+test('asset columns carry one name per asset and are marked for the table', () => {
+  const assetCtx = { customFields: [{ id: 'customfield_300', name: 'Product', asset: true }, { id: 'customfield_200', name: 'External Reference' }] };
+  const issue = { fields: { customfield_300: [{ name: 'AEGIS' }, { name: 'UPAM' }], customfield_200: 'TEG-1' } };
+  assert.deepEqual(cellValue('customfield_300', issue, assetCtx), ['AEGIS', 'UPAM']);
+  assert.deepEqual(cellValue('customfield_300', { fields: {} }, assetCtx), []);
+  assert.equal(cellValue('customfield_200', issue, assetCtx), 'TEG-1');
+  const cols = availableColumns(assetCtx);
+  assert.equal(cols.find((c) => c.id === 'customfield_300').asset, true);
+  assert.equal(cols.find((c) => c.id === 'customfield_200').asset, undefined);
 });

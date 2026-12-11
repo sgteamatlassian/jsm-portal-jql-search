@@ -22,6 +22,7 @@ export class GadgetInputError extends Error {}
  * `requestType` needs the site-specific field id, passed in via ctx.
  */
 export const STANDARD_FIELDS = {
+  workType: { label: 'Work type', fields: ['issuetype'], extract: (f) => f.issuetype?.name },
   status: { label: 'Status', fields: ['status'], extract: (f) => f.status?.name },
   statusCategory: { label: 'Status category', fields: ['status'], extract: (f) => f.status?.statusCategory?.name },
   priority: { label: 'Priority', fields: ['priority'], extract: (f) => f.priority?.name },

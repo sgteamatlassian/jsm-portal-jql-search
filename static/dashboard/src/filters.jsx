@@ -1,3 +1,4 @@
+import { jqlPieces } from '../../../src/lib/jql-highlight.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { call } from './api';
 import { OrgPicker } from './editor';
@@ -48,6 +49,20 @@ export function FilterOptions({ filters }) {
  */
 export function JqlInput({ value, onChange, onEnter, viewAs }) {
   const ref = useRef(null);
+  // The field grows by whole rows when the query is longer than one line.
+  const fit = () => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight + 2}px`; // + the two 1px borders
+  };
+  useEffect(() => {
+    fit();
+  }, [value]);
+  useEffect(() => {
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, []);
   const [data, setData] = useState(null);
   const [cursor, setCursor] = useState(0);
   const [open, setOpen] = useState(false);
@@ -98,6 +113,7 @@ export function JqlInput({ value, onChange, onEnter, viewAs }) {
       e.stopPropagation();
       setOpen(false);
     } else if (e.key === 'Enter') {
+      e.preventDefault(); // Enter searches; it never adds a line
       setOpen(false);
       onEnter();
     }
@@ -105,8 +121,18 @@ export function JqlInput({ value, onChange, onEnter, viewAs }) {
 
   return (
     <span className="jql-input">
-      <input
+      {/* The field's own text is transparent; this copy behind it carries the colours. */}
+      <span className="jql-paint" aria-hidden="true">
+        {jqlPieces(value).map((p, i) => (
+          <span key={i} className={`q-${p.kind}`}>
+            {p.text}
+          </span>
+        ))}
+      </span>
+      <textarea
         ref={ref}
+        rows={1}
+        aria-label="JQL"
         value={value}
         placeholder='e.g. status = "In Analysis" ORDER BY updated DESC'
         autoComplete="off"
@@ -121,12 +147,13 @@ export function JqlInput({ value, onChange, onEnter, viewAs }) {
         }}
         onBlur={() => setOpen(false)}
         onChange={(e) => {
-          onChange(e.target.value);
+          // A query is one line of text; pasted line breaks become spaces. The field only wraps for display.
+          onChange(e.target.value.replace(/[\r\n]+/g, ' '));
           sync(e.target);
           setOpen(true);
           setActive(-1);
         }}
-        onKeyUp={(e) => ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && sync(e.target)}
+        onKeyUp={(e) => ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key) && sync(e.target)}
         onClick={(e) => {
           sync(e.target);
           setOpen(true);
@@ -226,22 +253,35 @@ export function FilterBar({ filters, isAuthor, orgNames, needOrgs, viewAs, onRun
   return (
     <div className="filterbar">
       <div className="toolbar">
-        <label>
-          Saved filter
-          <select value={selected} onChange={(e) => pick(e.target.value)}>
-            <option value="">All tickets I can see</option>
-            <FilterOptions filters={filters} />
-          </select>
-        </label>
-        <label className="grow">
-          JQL
+        <select className="filter-pick" aria-label="Saved filter" value={selected} onChange={(e) => pick(e.target.value)}>
+          <option value="">All tickets I can see</option>
+          <FilterOptions filters={filters} />
+        </select>
+        <div className="searchbar">
+          <span className="jql-badge">JQL</span>
           <JqlInput value={jql} onChange={setJql} onEnter={() => onRun(jql, current?.gadgets ?? [])} viewAs={viewAs} />
-        </label>
-        <button className="primary" onClick={() => onRun(jql, current?.gadgets ?? [])}>
-          Search
-        </button>
-        {!viewAs && <button onClick={() => openForm('new')}>Save as filter</button>}
-        {canEdit && <button onClick={() => openForm('edit')}>Update filter</button>}
+          <button className="subtle icon search-go" onClick={() => onRun(jql, current?.gadgets ?? [])} title="Search" aria-label="Search">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.5" />
+              <path d="M10.500 10.500 14 14" />
+            </svg>
+          </button>
+        </div>
+        {(jql || selected) && (
+          <button className="subtle" onClick={() => pick('')}>
+            Clear filters
+          </button>
+        )}
+        {!viewAs && (
+          <button className="subtle linkish" onClick={() => openForm('new')}>
+            Save filter
+          </button>
+        )}
+        {canEdit && (
+          <button className="subtle linkish" onClick={() => openForm('edit')}>
+            Update filter
+          </button>
+        )}
         {canEdit &&
           (confirmDelete ? (
             <>
@@ -262,7 +302,7 @@ export function FilterBar({ filters, isAuthor, orgNames, needOrgs, viewAs, onRun
         <p className="hint">
           {current.kind === 'presets' && 'Recommended by your administrator.'}
           {current.kind === 'published' && `Published by ${current.publisher || 'SG'}${current.ownerName ? ` (${current.ownerName})` : ''}.`}
-          {current.kind === 'shared' && `Shared by ${current.ownerName || 'a colleague'}.`} Use “Save as filter” to keep your own copy.
+          {current.kind === 'shared' && `Shared by ${current.ownerName || 'a colleague'}.`} Use “Save filter” to keep your own copy.
         </p>
       )}
       {form && (

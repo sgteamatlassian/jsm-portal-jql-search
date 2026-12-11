@@ -164,8 +164,24 @@ managed in Jira, not in the app. An organization switches over as soon as the us
   user applies.
 - Tickets of the searchable service projects open in the portal. Other tickets open in the app's
   **read-only ticket view** (approved fields, description, visible links and the **comments customers may read**:
-  no visibility restriction and, on service project tickets, not internal; newest first, at most 50). Comments of
+  no visibility restriction and, on service project tickets, not internal; the newest 50). Comments of
   tickets found through the dedicated user are read as that user.
+  The view is laid out like Jira's work item view. Left, in sections that fold: "Key details" (description),
+  "Attachments" (list with name, size, date added, view and download), "Linked work items" (grouped by
+  relation; type icon, key, summary, status) and "Activity" (comments). Right: status, a "Details" panel and
+  "More fields" (the approved custom fields, folded until opened).
+  Comments are separated by a line and show the author's initials (one colour per person on the ticket), name
+  and a relative time, newest first; the reader can switch to oldest first, and the browser remembers the
+  choice. Text stays plain (no bold, lists or tables), and profile pictures are not loaded.
+- **Columns of the quick search**: "Columns" above the table lets every reader add, remove and reorder the
+  columns (the standard ones and the approved custom fields, at most 20). The choice is kept in the reader's
+  browser, not in the app; "Reset to default" returns to the standard set.
+- **Search bar and table of the quick search**: the JQL field colours fields, keywords, values and numbers
+  (`src/lib/jql-highlight.js`; display only, the query is not changed). The table shows 50 tickets per page,
+  uses the height of the window, and keeps every row one line high (longer values are cut and shown on hover).
+  Values of asset fields are shown as tags, one per asset, in the table and the ticket view.
+- The **work type** is shown by name: as the table column "Work type" (icon and name), as a field to group
+  charts by, and as the first field in the ticket view's "Details".
 - Not covered by the rules: Browse permission granted only through "Reporter"/"Assignee", or security levels
   granted only through a user field, depend on each ticket, so such tickets are not found.
 - Calling the site with the token needs the egress permission `*.atlassian.net` (manifest `external.fetch.backend`).

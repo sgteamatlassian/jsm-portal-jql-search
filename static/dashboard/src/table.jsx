@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { call, dateTime, openUrl } from './api';
+import { call, initials, nameColour, openUrl, shortDateTime } from './api';
 
 /** A key (or summary) that opens the portal request, or the app's read-only view for other projects. */
 export function TicketLink({ target, children, className = '', onDetail }) {
@@ -30,13 +30,60 @@ const CLASS = {
   key: 'key',
 };
 
+/** A person as in Jira's lists: initials circle and name; without a name, a grey placeholder and `empty`. */
+function Person({ name, empty }) {
+  if (!name) {
+    return (
+      <span className="person">
+        <span className="avatar small none" aria-hidden="true" />
+        <span className="muted">{empty}</span>
+      </span>
+    );
+  }
+  return (
+    <span className="person">
+      <span className={`avatar small a${nameColour(name)}`} aria-hidden="true">
+        {initials(name)}
+      </span>
+      {name}
+    </span>
+  );
+}
+
+const PRIORITY_LEVELS = [
+  [/stopper|blocker|critical|highest/i, 'p-highest', 'M3 9l5-4 5 4M3 13l5-4 5 4'],
+  [/major|high/i, 'p-high', 'M3 10l5-4 5 4'],
+  [/minor|low(?!est)/i, 'p-low', 'M3 6l5 4 5-4'],
+  [/trivial|lowest/i, 'p-lowest', 'M3 3l5 4 5-4M3 7l5 4 5-4'],
+];
+/** Priority with a small mark like Jira's: chevrons up (red) or down (blue), "=" for the middle. */
+function Priority({ name }) {
+  if (!name) return null;
+  const [, cls, path] = PRIORITY_LEVELS.find(([re]) => re.test(name)) ?? [null, 'p-medium', 'M3 6h10M3 10h10'];
+  return (
+    <span className="priority">
+      <svg className={cls} width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d={path} />
+      </svg>
+      {name}
+    </span>
+  );
+}
+
 function Cell({ col, row, icons, onDetail }) {
   const v = row.cells[col];
   const cls = CLASS[col] ?? 'wrap';
   switch (col) {
     case 'type': {
       const src = v?.id && icons[v.id];
-      return <td title={v?.name}>{src ? <img className="type" src={src} alt={v.name} /> : v?.name}</td>;
+      return (
+        <td className="nowrap">
+          <span className="worktype">
+            {src && <img className="type" src={src} alt="" />}
+            {v?.name}
+          </span>
+        </td>
+      );
     }
     case 'key':
       return (
@@ -48,7 +95,7 @@ function Cell({ col, row, icons, onDetail }) {
       );
     case 'summary':
       return (
-        <td className={cls}>
+        <td className={cls} title={v}>
           <TicketLink target={row} onDetail={onDetail}>
             {v}
           </TicketLink>
@@ -63,16 +110,34 @@ function Cell({ col, row, icons, onDetail }) {
     case 'created':
     case 'updated':
     case 'resolved':
-      return <td className={cls}>{dateTime(v)}</td>;
+      return <td className={cls}>{shortDateTime(v)}</td>;
     case 'dueDate':
-      return <td className={cls}>{v ? new Date(v).toLocaleDateString() : ''}</td>;
+      return <td className={cls}>{v ? new Date(v).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : <span className="muted">None</span>}</td>;
     case 'assignee':
-      return <td className={cls}>{v || <em>Unassigned</em>}</td>;
+      return (
+        <td className="nowrap">
+          <Person name={v} empty="Unassigned" />
+        </td>
+      );
+    case 'reporter':
+      return <td className="nowrap">{v && <Person name={v} />}</td>;
+    case 'priority':
+      return (
+        <td className={cls}>
+          <Priority name={v} />
+        </td>
+      );
+    case 'resolution':
+      return <td className="nowrap">{v || 'Unresolved'}</td>;
     case 'fixVersions':
     case 'components':
-      return <td className={cls}>{v.join(', ')}</td>;
+      return (
+        <td className={cls} title={v.join(', ')}>
+          {v.join(', ')}
+        </td>
+      );
     case 'labels':
-      return <td className={cls}>{v.length ? v.map((l) => <span className="tag" key={l}>{l}</span>) : 'None'}</td>;
+      return <td className={cls}>{v.length ? v.map((l) => <span className="tag" key={l}>{l}</span>) : <span className="muted">None</span>}</td>;
     case 'links':
       return (
         <td className={cls}>
@@ -87,7 +152,22 @@ function Cell({ col, row, icons, onDetail }) {
         </td>
       );
     default:
-      return <td className={cls}>{typeof v === 'string' ? v : ''}</td>;
+      if (Array.isArray(v)) {
+        return (
+          <td className="nowrap">
+            {v.map((name) => (
+              <span className="tag" key={name}>
+                {name}
+              </span>
+            ))}
+          </td>
+        );
+      }
+      return (
+        <td className={cls} title={typeof v === 'string' ? v : undefined}>
+          {typeof v === 'string' ? v : ''}
+        </td>
+      );
   }
 }
 
@@ -164,7 +244,7 @@ export function TableGadget({ gadget, viewAs, onDetail, reloadKey }) {
       </div>
       {error && <div className="msg error">{error}</div>}
       {data?.info && <div className="msg info">{data.info}</div>}
-      <div className="scroll" ref={scrollRef} tabIndex={0}>
+      <div className={`scroll ${gadget.tall ? 'tall' : ''}`} ref={scrollRef} tabIndex={0}>
         <table>
           <thead>
             <tr>
@@ -199,21 +279,24 @@ export function TableGadget({ gadget, viewAs, onDetail, reloadKey }) {
       </div>
       {data && (
         <div className="gadget-foot">
-          <span>
-            <strong>{rows.length ? `${from}–${from + rows.length - 1}` : 0}</strong>
-            {total !== null && total !== undefined ? ` of ${total.toLocaleString()}` : ''}
-          </span>
-          {(page > 0 || tokens[page + 1]) && (
-            <span className="pager">
+          <span />
+          <span className="pager">
+            {(page > 0 || tokens[page + 1]) && (
               <button className="subtle" disabled={page === 0 || loading} onClick={() => load(page - 1)}>
                 ‹ Previous
               </button>
+            )}
+            <span className="pager-count">
+              <strong>{rows.length ? `${from}–${from + rows.length - 1}` : 0}</strong>
+              {total !== null && total !== undefined ? ` of ${total.toLocaleString()}` : ''}
+            </span>
+            {(page > 0 || tokens[page + 1]) && (
               <button className="subtle" disabled={!tokens[page + 1] || loading} onClick={() => load(page + 1)}>
                 Next ›
               </button>
-            </span>
-          )}
-          <span>↻ Last refreshed {minutes ? `${minutes} minute${minutes === 1 ? '' : 's'} ago` : 'just now'}</span>
+            )}
+          </span>
+          <span className="refreshed">↻ Last refreshed {minutes ? `${minutes} minute${minutes === 1 ? '' : 's'} ago` : 'just now'}</span>
         </div>
       )}
     </>

@@ -1,8 +1,48 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { call, dateTime } from './api';
+import { call, dateTime, initials, relativeTime } from './api';
 import { TicketLink } from './table';
 
 const fileSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+
+const svg = { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true };
+const EyeIcon = () => (
+  <svg {...svg}>
+    <path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.100 12.5 8 12.5 1.5 8 1.5 8z" />
+    <circle cx="8" cy="8" r="2" />
+  </svg>
+);
+const DownloadIcon = () => (
+  <svg {...svg}>
+    <path d="M8 2v8M4.5 7 8 10.500 11.500 7M2.500 13.500h11" />
+  </svg>
+);
+const FileIcon = () => (
+  <svg {...svg} width="20" height="20">
+    <path d="M4 1.500h5l3 3v10H4zM9 1.500v3h3" />
+  </svg>
+);
+const SortIcon = () => (
+  <svg {...svg}>
+    <path d="M2 4h8M2 8h6M2 12h4M12.500 4v8M10.500 10l2 2 2-2" />
+  </svg>
+);
+
+/** "24 Nov 2026, 5:26 pm" as in Jira's attachment list. */
+const shortDateTime = (iso) =>
+  iso ? new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+
+/** Number of avatar colours in styles.css (.avatar.a0 … ); with more authors on a ticket they repeat. */
+const AVATAR_COLOURS = 8;
+
+/** The reader's last choice for the order of comments; Jira's default is newest first. */
+const ORDER_KEY = 'ticket-comment-order';
+function storedOrder() {
+  try {
+    return window.localStorage.getItem(ORDER_KEY);
+  } catch {
+    return null;
+  }
+}
 
 /** One attachment as an image, loaded through the app when it scrolls into view. size: 'thumb' | 'view'. */
 function FileImage({ file, size, load, onOpen }) {
@@ -72,6 +112,17 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
   const [opened, setOpened] = useState(null); // { name, loading, progress } | { name, error } | { name, url, image }
   const openRun = useRef(0); // only the newest open() may change the overlay
   const openUrl = useRef(null); // object URL of the file in the overlay, released when it closes
+  const [newestFirst, setNewestFirst] = useState(() => storedOrder() !== 'oldest');
+
+  const toggleOrder = () => {
+    const next = !newestFirst;
+    setNewestFirst(next);
+    try {
+      window.localStorage.setItem(ORDER_KEY, next ? 'newest' : 'oldest');
+    } catch {
+      // storage may be blocked in the iframe; the choice then lasts for this visit
+    }
+  };
 
   const closeOpened = () => {
     openRun.current += 1;
@@ -86,7 +137,7 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
    * Images open in an overlay, other files are downloaded. The file arrives in pieces (one call each, a Forge
    * function can't answer with more than 5 MB) and is joined here.
    */
-  const open = async (file) => {
+  const open = async (file, download = false) => {
     const name = file.name ?? file.filename;
     closeOpened();
     const run = openRun.current;
@@ -104,7 +155,7 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
       if (parts > 1) setOpened({ name, loading: true, progress: `${part + 1} of ${parts}` });
     }
     const url = URL.createObjectURL(new Blob(pieces, { type: mimeType }));
-    if (mimeType.startsWith('image/')) {
+    if (mimeType.startsWith('image/') && !download) {
       openUrl.current = url;
       return setOpened({ name, url, image: true });
     }
@@ -132,6 +183,46 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
   }, [onClose, opened]);
 
   const icon = data?.type?.id && data.icons?.[data.type.id];
+  const comments = data?.comments ?? []; // newest first
+  const shownComments = newestFirst ? comments : [...comments].reverse();
+  // One colour per person, handed out in order of first comment so it doesn't change with the sort order.
+  const personColour = new Map();
+  const colourOf = (name) => {
+    if (!personColour.has(name)) personColour.set(name, personColour.size % AVATAR_COLOURS);
+    return personColour.get(name);
+  };
+  [...comments].reverse().forEach((c) => colourOf(c.author));
+  const attachments = data?.attachments ?? [];
+  const dates = data?.dates ?? {};
+  const fields = data?.fields ?? [];
+  const mainFields = fields.filter((f) => !f.more);
+  const moreFields = fields.filter((f) => f.more);
+  // Linked work items grouped by relation ("is implemented by"), in order of first appearance.
+  const linkGroups = new Map();
+  for (const l of data?.links ?? []) linkGroups.set(l.relation, [...(linkGroups.get(l.relation) ?? []), l]);
+
+  const fieldRow = (f) => (
+    <div className="field" key={f.label}>
+      <dt>{f.label}</dt>
+      <dd>
+        {f.label === 'Work type' && icon && <img className="type inline" src={icon} alt="" />}
+        {f.kind === 'user' && (
+          <span className={`avatar small a${colourOf(f.value)}`} aria-hidden="true">
+            {initials(f.value)}
+          </span>
+        )}
+        {f.kind === 'tags'
+          ? f.value.map((name) => (
+              <span className="tag" key={name}>
+                {name}
+              </span>
+            ))
+          : f.kind === 'date'
+            ? dateTime(f.value)
+            : f.value}
+      </dd>
+    </div>
+  );
 
   return (
     <div className="detail" role="region" aria-label={`Ticket ${ticketKey}`}>
@@ -141,88 +232,167 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
             ← Back
           </button>
           <span className="crumb">
-            {icon && <img className="type" src={icon} alt={data.type.name} />}
-            {data?.project ? `${data.project} / ` : ''}
-            {ticketKey}
+            {data?.project && <span>{data.project}</span>}
+            {data?.project && <span className="crumb-sep">/</span>}
+            {icon && <img className="type" src={icon} alt={data.type.name} title={data.type.name} />}
+            <span>{ticketKey}</span>
           </span>
         </div>
         {!data && !error && <p>Loading…</p>}
         {error && <div className="msg error">{error}</div>}
         {data && (
-          <>
-            <h2 className="sheet-title">{data.summary}</h2>
-            <p>
-              <span className={`lozenge ${data.status.category}`}>{data.status.name}</span>
-              <span className="readonly-note">Read-only view</span>
-            </p>
-            <dl className="fields">
-              {data.fields.map((f) => (
-                <React.Fragment key={f.label}>
-                  <dt>{f.label}</dt>
-                  <dd>{f.kind === 'date' ? dateTime(f.value) : f.value}</dd>
-                </React.Fragment>
-              ))}
-              {data.links.length > 0 && (
-                <>
-                  <dt>Links</dt>
-                  <dd>
-                    {data.links.map((l, i) => (
-                      <React.Fragment key={l.key}>
-                        {i > 0 && ', '}
-                        <TicketLink target={l} className={l.done ? 'done' : ''} onDetail={onDetail}>
-                          {l.key}
-                        </TicketLink>
-                      </React.Fragment>
-                    ))}
-                  </dd>
-                </>
-              )}
-            </dl>
-            {(data.descriptionBlocks?.length > 0 || data.description) && (
-              <>
-                <h3>Description</h3>
-                <div className="description">
-                  {data.descriptionBlocks?.length ? <Blocks blocks={data.descriptionBlocks} load={load} onOpen={open} /> : data.description}
+          <div className="issue">
+            <div className="issue-main">
+              <h2 className="sheet-title">{data.summary}</h2>
+              <details className="section" open>
+                <summary>Key details</summary>
+                <div className="keycard">
+                  <div className="field-label">Description</div>
+                  <div className="description">
+                    {data.descriptionBlocks?.length ? (
+                      <Blocks blocks={data.descriptionBlocks} load={load} onOpen={open} />
+                    ) : (
+                      data.description || <span className="none">None</span>
+                    )}
+                  </div>
                 </div>
-              </>
-            )}
-            {(data.attachments ?? []).length > 0 && (
-              <>
-                <h3>Attachments</h3>
-                <table className="attachments">
-                  <tbody>
-                    {data.attachments.map((a) => (
-                      <tr key={a.id}>
-                        <td className="thumb-cell">{a.image && <FileImage file={{ id: a.id, name: a.filename }} size="thumb" load={load} onOpen={open} />}</td>
-                        <td>
-                          {a.tooLarge ? (
-                            <span title="Too large to open here">{a.filename}</span>
-                          ) : (
-                            <button className="link" onClick={() => open(a)}>
-                              {a.filename}
-                            </button>
-                          )}
-                        </td>
-                        <td>{fileSize(a.size)}{a.tooLarge ? ' (too large to open here)' : ''}</td>
-                        <td>{dateTime(a.created)}</td>
-                        <td>{a.author}</td>
+              </details>
+              {attachments.length > 0 && (
+                <details className="section" open>
+                  <summary>
+                    Attachments <span className="count">{attachments.length}</span>
+                  </summary>
+                  <table className="files">
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>Size</th>
+                        <th>Date added</th>
+                        <th aria-label="Actions" />
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </>
-            )}
-            <h3>Comments</h3>
-            {(data.comments ?? []).length === 0 && <p>No comments.</p>}
-            {(data.comments ?? []).map((c, i) => (
-              <div className="comment" key={i}>
-                <div className="comment-head">
-                  {c.author} · {dateTime(c.created)}
+                    </thead>
+                    <tbody>
+                      {attachments.map((a) => (
+                        <tr key={a.id} title={a.tooLarge ? 'Too large to open here' : `Added by ${a.author}`}>
+                          <td>
+                            <div className="file-name">
+                            <span className="file-thumb">
+                              {a.image && !a.tooLarge ? (
+                                <FileImage file={{ id: a.id, name: a.filename }} size="thumb" load={load} onOpen={open} />
+                              ) : (
+                                <FileIcon />
+                              )}
+                            </span>
+                            {a.tooLarge ? (
+                              <span>{a.filename}</span>
+                            ) : (
+                              <button className="link plain" onClick={() => open(a)}>
+                                {a.filename}
+                              </button>
+                            )}
+                            </div>
+                          </td>
+                          <td>{fileSize(a.size)}</td>
+                          <td>{shortDateTime(a.created)}</td>
+                          <td className="file-actions">
+                            {a.tooLarge ? (
+                              <span className="hint">too large</span>
+                            ) : (
+                              <>
+                                {a.image && (
+                                  <button className="subtle icon" onClick={() => open(a)} aria-label={`View ${a.filename}`} title="View">
+                                    <EyeIcon />
+                                  </button>
+                                )}
+                                <button className="subtle icon" onClick={() => open(a, true)} aria-label={`Download ${a.filename}`} title="Download">
+                                  <DownloadIcon />
+                                </button>
+                              </>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </details>
+              )}
+              {linkGroups.size > 0 && (
+                <details className="section" open>
+                  <summary>Linked work items</summary>
+                  {[...linkGroups].map(([relation, list]) => (
+                    <div className="link-group" key={relation}>
+                      <div className="relation">{relation}</div>
+                      <ul className="linked">
+                        {list.map((l, i) => (
+                          <li key={`${l.key}-${i}`}>
+                            {l.type?.id && data.icons?.[l.type.id] && <img className="type" src={data.icons[l.type.id]} alt={l.type.name} title={l.type.name} />}
+                            <TicketLink target={l} className={`linked-key ${l.done ? 'done' : ''}`} onDetail={onDetail}>
+                              {l.key}
+                            </TicketLink>
+                            <span className="linked-summary">{l.summary}</span>
+                            {l.status?.name && <span className={`lozenge ${l.status.category}`}>{l.status.name}</span>}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </details>
+              )}
+              <details className="section" open>
+                <summary>Activity</summary>
+                <div className="activity-head">
+                  <span>
+                    Show: <span className="pill">Comments</span>
+                  </span>
+                  {comments.length > 1 && (
+                    <button className="subtle sort" onClick={toggleOrder} title="Change the order of the comments">
+                      {newestFirst ? 'Newest first' : 'Oldest first'} <SortIcon />
+                    </button>
+                  )}
                 </div>
-                <div className="comment-body">{c.blocks?.length ? <Blocks blocks={c.blocks} load={load} onOpen={open} /> : c.text}</div>
-              </div>
-            ))}
-          </>
+                {comments.length === 0 && <p className="hint">No comments.</p>}
+                {shownComments.map((c) => (
+                  <div className="comment" key={`${c.created}-${c.author}`}>
+                    <span className={`avatar a${colourOf(c.author)}`} aria-hidden="true">
+                      {initials(c.author)}
+                    </span>
+                    <div className="comment-main">
+                      <div className="comment-head">
+                        <span className="comment-author">{c.author}</span>
+                        <span className="comment-time" title={dateTime(c.created)}>
+                          {relativeTime(c.created)}
+                        </span>
+                      </div>
+                      <div className="comment-body">{c.blocks?.length ? <Blocks blocks={c.blocks} load={load} onOpen={open} /> : c.text}</div>
+                    </div>
+                  </div>
+                ))}
+              </details>
+            </div>
+            <aside className="issue-side">
+              <p className="status-row">
+                <span className={`lozenge status ${data.status.category}`}>{data.status.name}</span>
+                <span className="readonly-note">Read-only view</span>
+              </p>
+              <details className="side-panel" open>
+                <summary>Details</summary>
+                <dl>{mainFields.map(fieldRow)}</dl>
+              </details>
+              {moreFields.length > 0 && (
+                <details className="side-panel">
+                  <summary>
+                    More fields <span className="preview">{moreFields.map((f) => f.label).join(', ')}</span>
+                  </summary>
+                  <dl>{moreFields.map(fieldRow)}</dl>
+                </details>
+              )}
+              <p className="dates">
+                {dates.created && <span title={dateTime(dates.created)}>Created {relativeTime(dates.created)}</span>}
+                {dates.updated && <span title={dateTime(dates.updated)}>Updated {relativeTime(dates.updated)}</span>}
+                {dates.resolved && <span title={dateTime(dates.resolved)}>Resolved {relativeTime(dates.resolved)}</span>}
+              </p>
+            </aside>
+          </div>
         )}
       </div>
       {opened && (

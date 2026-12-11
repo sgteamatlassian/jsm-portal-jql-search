@@ -43,6 +43,8 @@ import {
   cellValue,
   customCell,
   DashboardInputError,
+  assetValueNames,
+  linkedIssueDetails,
   linkedIssues,
   MAX_DASHBOARDS_PER_USER,
   MAX_SHARED_DASHBOARDS,
@@ -1979,11 +1981,11 @@ resolver.define(
     const key = String(req.payload?.key ?? '');
     const { scope, ctx, issue, attachments, comments, descriptionHtml } = await loadTicket(req, key, 'ticket detail');
     const f = issue.fields;
-    const links = linkedIssues(issue);
+    const links = linkedIssueDetails(issue);
     const [visible, target, icons] = await Promise.all([
       visibleKeys(links.map((l) => l.key), scope),
       linkTargets(),
-      iconsFor([issue]),
+      iconsFor([issue, ...(f.issuelinks ?? []).map((l) => l.outwardIssue ?? l.inwardIssue).filter(Boolean)]),
     ]);
     // Embedded screenshots appear only inside text that is shown; the budget is shared by the whole ticket.
     const files = new Map(attachments.map((a) => [a.id, a]));
@@ -2001,23 +2003,23 @@ resolver.define(
       icons,
       status: { name: f.status?.name ?? '', category: f.status?.statusCategory?.key ?? '' },
       project: f.project?.name ?? '',
+      dates: { created: f.created ?? null, updated: f.updated ?? null, resolved: f.resolutiondate ?? null },
       fields: [
+        ['Work type', f.issuetype?.name],
         ['Priority', f.priority?.name],
         ['Request type', ctx.requestTypeField ? f[ctx.requestTypeField]?.requestType?.name : ''],
-        ['Assignee', f.assignee?.displayName ?? 'Unassigned'],
-        ['Reporter', f.reporter?.displayName],
-        ['Created', f.created, 'date'],
-        ['Updated', f.updated, 'date'],
-        ['Resolved', f.resolutiondate, 'date'],
+        ['Assignee', f.assignee?.displayName ?? 'Unassigned', f.assignee ? 'user' : undefined],
+        ['Reporter', f.reporter?.displayName, 'user'],
         ['Resolution', f.resolution?.name],
         ['Due', f.duedate, 'date'],
         ['Fix versions', names(f.fixVersions).join(', ')],
         ['Components', names(f.components).join(', ')],
         ['Labels', (f.labels ?? []).join(', ')],
-        ...ctx.customFields.map((c) => [c.name, customCell(f[c.id])]),
+        // Approved custom fields go under "More fields", as in Jira.
+        ...ctx.customFields.map((c) => (c.asset ? [c.name, assetValueNames(f[c.id]), 'tags', true] : [c.name, customCell(f[c.id]), undefined, true])),
       ]
-        .filter(([, v]) => v)
-        .map(([label, value, kind]) => ({ label, value, kind })),
+        .filter(([, v]) => (Array.isArray(v) ? v.length : v))
+        .map(([label, value, kind, more]) => ({ label, value, kind, ...(more ? { more: true } : {}) })),
       description: f.description ? adfToText(f.description).trim().slice(0, 20000) : '',
       links: links.filter((l) => visible.has(l.key)).map((l) => ({ ...l, ...target(l.key) })),
     };

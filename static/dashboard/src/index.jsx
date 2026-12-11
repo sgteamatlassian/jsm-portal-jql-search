@@ -4,7 +4,7 @@ import { Modal, view } from '@forge/bridge';
 import { call, typeLabel } from './api';
 import { Chart } from './charts';
 import { DetailView } from './detail';
-import { DashboardEditor, DEFAULT_COLUMNS } from './editor';
+import { ColumnsEditor, DashboardEditor, DEFAULT_COLUMNS } from './editor';
 import { TableGadget } from './table';
 import { FilterBar } from './filters';
 import { LinkedRequestsPanel } from './panel';
@@ -17,6 +17,27 @@ import { LinkedRequestsPanel } from './panel';
 // the viewer may see.
 
 const QUICK = 'quick';
+const MAX_QUICK_COLUMNS = 20; // same limit as a dashboard table
+
+/** The reader's own column choice for the quick search, kept in this browser. */
+const quickColumnsStore = {
+  get() {
+    try {
+      const v = JSON.parse(localStorage.getItem('quick-columns') ?? 'null');
+      return Array.isArray(v) && v.every((c) => typeof c === 'string') ? v : null;
+    } catch {
+      return null;
+    }
+  },
+  set(v) {
+    try {
+      if (v) localStorage.setItem('quick-columns', JSON.stringify(v));
+      else localStorage.removeItem('quick-columns');
+    } catch {
+      // storage may be blocked in the iframe; the choice then lasts for this visit
+    }
+  },
+};
 const remember = {
   get: () => {
     try {
@@ -117,6 +138,8 @@ function Reporting() {
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState(null);
   const [quick, setQuick] = useState({ jql: '', gadgets: [] });
+  const [quickColumns, setQuickColumns] = useState(quickColumnsStore.get());
+  const [pickingColumns, setPickingColumns] = useState(false);
 
   useEffect(() => {
     call('dashboardContext').then((r) => (r.error ? setError(r.error) : setContext(r)));
@@ -198,14 +221,24 @@ function Reporting() {
     );
   }
 
+  // Columns that are no longer offered (a field the admin withdrew) are dropped from the stored choice.
+  const offered = context.columns ?? [];
+  const chosen = (quickColumns ?? []).filter((id) => offered.some((c) => c.id === id)).slice(0, MAX_QUICK_COLUMNS);
+  const shownColumns = chosen.length ? chosen : DEFAULT_COLUMNS;
+  const changeColumns = (next) => {
+    const value = next && next.length ? next.slice(0, MAX_QUICK_COLUMNS) : null;
+    setQuickColumns(value);
+    quickColumnsStore.set(value);
+  };
   const quickGadget = {
     id: 'quick',
     type: 'table',
     title: quick.jql ? 'Search' : 'All tickets I can see',
     jql: quick.jql,
     width: 'full',
-    columns: DEFAULT_COLUMNS,
-    pageSize: 20,
+    columns: shownColumns,
+    pageSize: 50,
+    tall: true, // the quick search uses the height of the window
     sort: null,
   };
 
@@ -303,6 +336,27 @@ function Reporting() {
             )
           ) : (
             <>
+              <div className="quick-columns">
+                <button className="subtle" onClick={() => setPickingColumns(!pickingColumns)} aria-expanded={pickingColumns}>
+                  Columns ({shownColumns.length}) {pickingColumns ? '▴' : '▾'}
+                </button>
+                {pickingColumns && (
+                  <div className="quick-columns-box">
+                    <ColumnsEditor
+                      columns={shownColumns}
+                      available={shownColumns.length >= MAX_QUICK_COLUMNS ? offered.filter((c) => shownColumns.includes(c.id)) : offered}
+                      onChange={changeColumns}
+                    />
+                    <div className="row">
+                      <span className="hint">Your choice is kept in this browser. At most {MAX_QUICK_COLUMNS} columns.</span>
+                      <button className="subtle" disabled={!quickColumns} onClick={() => changeColumns(null)}>
+                        Reset to default
+                      </button>
+                      <button onClick={() => setPickingColumns(false)}>Done</button>
+                    </div>
+                  </div>
+                )}
+              </div>
               <Gadget gadget={quickGadget} viewAs={viewAs} onDetail={onDetail} reloadKey={reloadKey} />
               {/* A saved filter's own charts (e.g. admin presets), run on the same JQL. */}
               {quick.gadgets.map((g, i) => (
