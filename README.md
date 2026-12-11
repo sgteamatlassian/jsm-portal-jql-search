@@ -187,7 +187,7 @@ managed in Jira, not in the app. An organization switches over as soon as the us
     On service project tickets the list is exactly what the portal shows for the request.
   - A file with no reference in any text is listed.
   - Only files the ticket view listed for the caller are served (remembered for 60 seconds per caller and
-    ticket; otherwise the ticket is checked again). Files over 3 MB can't be opened; large images are previewed
+    ticket; otherwise the ticket is checked again). A file is handed to the page in pieces of 2.5 MB, one call each, and joined in the browser (a Forge function can't answer with more than 5 MB); each piece is read from Jira with a Range request where Jira allows it. Files over 25 MB are listed but can't be opened; the access log gets one `attachment` entry per file, when its first piece was read; large images are previewed
     scaled down by Jira. Images open in an overlay, other files download. At most 40 images are shown in place
     per ticket and 100 files listed. Opening or downloading a file writes an access log entry (`attachment`).
 

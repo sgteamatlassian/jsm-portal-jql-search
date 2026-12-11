@@ -69,35 +69,64 @@ function Blocks({ blocks, load, onOpen }) {
 export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
-  const [opened, setOpened] = useState(null); // { name, loading } | { name, error } | { name, dataUri, image }
+  const [opened, setOpened] = useState(null); // { name, loading, progress } | { name, error } | { name, url, image }
+  const openRun = useRef(0); // only the newest open() may change the overlay
+  const openUrl = useRef(null); // object URL of the file in the overlay, released when it closes
+
+  const closeOpened = () => {
+    openRun.current += 1;
+    if (openUrl.current) URL.revokeObjectURL(openUrl.current);
+    openUrl.current = null;
+    setOpened(null);
+  };
 
   const load = (id, size) => call('attachmentFile', { key: ticketKey, id, size, viewAs: viewAs || undefined });
 
-  /** Images open in an overlay, other files are downloaded. */
+  /**
+   * Images open in an overlay, other files are downloaded. The file arrives in pieces (one call each, a Forge
+   * function can't answer with more than 5 MB) and is joined here.
+   */
   const open = async (file) => {
     const name = file.name ?? file.filename;
+    closeOpened();
+    const run = openRun.current;
+    const current = () => run === openRun.current;
     setOpened({ name, loading: true });
-    const r = await load(file.id, 'full');
-    if (r.error) return setOpened({ name, error: r.error });
-    if (r.mimeType.startsWith('image/')) return setOpened({ name, dataUri: r.dataUri, image: true });
+    const pieces = [];
+    let mimeType = 'application/octet-stream';
+    for (let part = 0, parts = 1; part < parts; part += 1) {
+      const r = await call('attachmentFile', { key: ticketKey, id: file.id, size: 'full', part, viewAs: viewAs || undefined });
+      if (!current()) return;
+      if (r.error) return setOpened({ name, error: r.error });
+      parts = r.parts;
+      mimeType = r.mimeType;
+      pieces.push(Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0)));
+      if (parts > 1) setOpened({ name, loading: true, progress: `${part + 1} of ${parts}` });
+    }
+    const url = URL.createObjectURL(new Blob(pieces, { type: mimeType }));
+    if (mimeType.startsWith('image/')) {
+      openUrl.current = url;
+      return setOpened({ name, url, image: true });
+    }
     const a = document.createElement('a');
-    a.href = r.dataUri;
+    a.href = url;
     a.download = name;
     document.body.appendChild(a);
     a.click();
     a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
     setOpened(null);
   };
 
   useEffect(() => {
     setData(null);
     setError(null);
-    setOpened(null);
+    closeOpened();
     call('issueDetail', { key: ticketKey, viewAs: viewAs || undefined }).then((r) => (r.error ? setError(r.error) : setData(r)));
   }, [ticketKey, viewAs]);
 
   useEffect(() => {
-    const onKey = (e) => e.key === 'Escape' && (opened ? setOpened(null) : onClose());
+    const onKey = (e) => e.key === 'Escape' && (opened ? closeOpened() : onClose());
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, opened]);
@@ -197,22 +226,22 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
         )}
       </div>
       {opened && (
-        <div className="lightbox" role="dialog" aria-label={opened.name} onClick={() => setOpened(null)}>
+        <div className="lightbox" role="dialog" aria-label={opened.name} onClick={closeOpened}>
           <div className="lightbox-box" onClick={(e) => e.stopPropagation()}>
             <div className="lightbox-head">
               <span>{opened.name}</span>
-              {opened.dataUri && (
-                <a href={opened.dataUri} download={opened.name}>
+              {opened.url && (
+                <a href={opened.url} download={opened.name}>
                   Download
                 </a>
               )}
-              <button className="subtle" onClick={() => setOpened(null)}>
+              <button className="subtle" onClick={closeOpened}>
                 Close
               </button>
             </div>
-            {opened.loading && <p>Loading…</p>}
+            {opened.loading && <p>Loading…{opened.progress ? ` (part ${opened.progress})` : ''}</p>}
             {opened.error && <div className="msg error">{opened.error}</div>}
-            {opened.image && <img src={opened.dataUri} alt={opened.name} />}
+            {opened.image && <img src={opened.url} alt={opened.name} />}
           </div>
         </div>
       )}

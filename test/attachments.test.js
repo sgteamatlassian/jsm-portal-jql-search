@@ -7,6 +7,9 @@ import {
   fileSize,
   imagesInHtml,
   MAX_FILE_BYTES,
+  PIECE_BYTES,
+  pieceCount,
+  pieceRange,
   portalAttachmentIds,
   resolveMedia,
   visibleAttachments,
@@ -117,4 +120,25 @@ test('portal attachment ids and file sizes', () => {
   assert.equal(fileSize(512), '512 B');
   assert.equal(fileSize(2048), '2 KB');
   assert.equal(fileSize(1572864), '1.5 MB');
+});
+
+test('a file is cut into pieces that fit a Forge response', () => {
+  assert.ok(Math.ceil(PIECE_BYTES / 3) * 4 < 4.5 * 1024 * 1024, 'one piece as base64 stays well under 5 MB');
+  assert.equal(pieceCount(0), 1);
+  assert.equal(pieceCount(PIECE_BYTES), 1);
+  assert.equal(pieceCount(PIECE_BYTES + 1), 2);
+  assert.equal(pieceCount(MAX_FILE_BYTES), 10);
+  assert.deepEqual(pieceRange(1000, 0), { start: 0, end: 999 });
+  assert.deepEqual(pieceRange(PIECE_BYTES + 5, 0), { start: 0, end: PIECE_BYTES - 1 });
+  assert.deepEqual(pieceRange(PIECE_BYTES + 5, 1), { start: PIECE_BYTES, end: PIECE_BYTES + 4 });
+  for (const bad of [-1, 2, 1.5, NaN, '0']) assert.equal(pieceRange(PIECE_BYTES + 5, bad), null);
+  // The pieces of a file cover it exactly once.
+  const size = 3 * PIECE_BYTES + 17;
+  let next = 0;
+  for (let part = 0; part < pieceCount(size); part += 1) {
+    const r = pieceRange(size, part);
+    assert.equal(r.start, next);
+    next = r.end + 1;
+  }
+  assert.equal(next, size);
 });

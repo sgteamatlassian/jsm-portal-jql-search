@@ -73,6 +73,9 @@ import {
   fileSize,
   MAX_COMMENTS_SCANNED,
   MAX_FILE_BYTES,
+  PIECE_BYTES,
+  pieceCount,
+  pieceRange,
   MAX_INLINE_IMAGES,
   portalAttachmentIds,
   PREVIEW_DIRECT_BYTES,
@@ -1445,7 +1448,8 @@ async function loadTicket(req, key, what) {
 }
 
 /** The bytes of one Jira REST path, as the scope's dedicated user or as the app: { buffer, type } or null. */
-async function fetchBytes(entry, path) {
+async function fetchBytes(entry, path, { maxBytes = PIECE_BYTES, range = null } = {}) {
+  const extra = range ? { Range: `bytes=${range.start}-${range.end}` } : {};
   let res;
   if (entry.asReadUser) {
     const { mapping } = entry.scope;
@@ -1453,7 +1457,7 @@ async function fetchBytes(entry, path) {
       const token = await kvs.getSecret(tokenKey(mapping.id));
       if (!token) throw new ReadUserError('missing-token', `No API token stored for the dedicated user of ${mapping.org}`);
       res = await api.fetch(`${await siteBaseUrl()}${path}`, {
-        headers: { Accept: '*/*', Authorization: `Basic ${Buffer.from(`${mapping.email}:${token}`).toString('base64')}` },
+        headers: { Accept: '*/*', Authorization: `Basic ${Buffer.from(`${mapping.email}:${token}`).toString('base64')}`, ...extra },
         redirect: 'error',
       });
       if (res.status === 401) throw new ReadUserError('auth', `Dedicated user ${mapping.email}: HTTP 401 on ${path.split('?')[0]}`, 401);
@@ -1462,23 +1466,50 @@ async function fetchBytes(entry, path) {
       throw e;
     }
   } else {
-    res = await api.asApp().requestJira(assumeTrustedRoute(path), { headers: { Accept: '*/*' } });
+    res = await api.asApp().requestJira(assumeTrustedRoute(path), { headers: { Accept: '*/*', ...extra } });
   }
   if (!res.ok) {
     console.warn(`file ${path.split('?')[0]}: HTTP ${res.status}`);
     return null;
   }
   const length = Number(res.headers.get('content-length'));
-  if (length > MAX_FILE_BYTES) return null;
+  if (length > maxBytes) return null;
   const buffer = Buffer.from(await res.arrayBuffer());
-  if (buffer.length > MAX_FILE_BYTES) return null;
-  return { buffer, type: (res.headers.get('content-type') ?? '').split(';')[0].trim() };
+  if (buffer.length > maxBytes) return null;
+  // partial: Jira honoured the Range header, so the buffer is the requested piece and not the whole file.
+  return { buffer, type: (res.headers.get('content-type') ?? '').split(';')[0].trim(), partial: res.status === 206 };
+}
+
+// The last whole file read for a piece, kept briefly: when Jira ignores the Range header, the following pieces of
+// the same file are cut from it instead of reading the file again (only helps on the same warm instance).
+let lastWholeFile = null;
+
+/** Piece `part` of a listed file: a Buffer, or null. Reads only that piece where Jira allows it. */
+async function filePiece(entry, cacheKey, file, part) {
+  const range = pieceRange(file.size, part);
+  if (!range) return null;
+  const cut = (buffer) => buffer.subarray(range.start, range.end + 1);
+  if (lastWholeFile?.key === cacheKey && lastWholeFile.expires > Date.now()) return cut(lastWholeFile.buffer);
+  const single = pieceCount(file.size) === 1;
+  const data = await fetchBytes(entry, `/rest/api/3/attachment/content/${file.id}?redirect=false`, {
+    maxBytes: MAX_FILE_BYTES,
+    range: single ? null : range,
+  });
+  if (!data) return null;
+  if (data.partial) return data.buffer.length <= PIECE_BYTES ? data.buffer : null;
+  if (!single) {
+    console.log(`file ${file.id}: no partial read, whole file (${data.buffer.length} bytes) for piece ${part}`);
+    lastWholeFile = { key: cacheKey, expires: Date.now() + TICKET_FILES_TTL_MS, buffer: data.buffer };
+  }
+  return cut(data.buffer);
 }
 
 /**
- * One attachment of a ticket for the read-only view: { name, mimeType, dataUri }. Only files the ticket view
- * listed for this caller (loadTicket) are served, read with the same access as the ticket. size: 'thumb' and
- * 'view' return a preview (large images scaled down by Jira), 'full' the file itself.
+ * One attachment of a ticket for the read-only view. Only files the ticket view listed for this caller
+ * (loadTicket) are served, read with the same access as the ticket.
+ * size 'thumb' and 'view' return a preview: { name, mimeType, dataUri } (large images scaled down by Jira).
+ * size 'full' returns the file itself in pieces, one call per piece: { name, mimeType, part, parts, data }
+ * (data: base64 of that piece). The access log gets one entry per file, when its first piece was read.
  */
 resolver.define(
   'attachmentFile',
@@ -1488,31 +1519,47 @@ resolver.define(
     const id = String(req.payload?.id ?? '');
     const size = ['thumb', 'view'].includes(req.payload?.size) ? req.payload.size : 'full';
     if (!ISSUE_KEY.test(key) || !/^\d{1,15}$/.test(id)) throw new UserFacingError('Invalid file.');
-    let entry = ticketFiles.get(ticketFilesKey(req, key));
+    const cacheKey = ticketFilesKey(req, key);
+    let entry = ticketFiles.get(cacheKey);
     if (!entry || entry.expires < Date.now()) {
       await loadTicket(req, key, 'attachment');
-      entry = ticketFiles.get(ticketFilesKey(req, key));
+      entry = ticketFiles.get(cacheKey);
     }
     const file = entry?.files.get(id);
     if (!file) throw new UserFacingError('This file does not exist or you are not allowed to see it.');
-    if (size === 'full' && entry.scope.auditEntry) {
-      await audit({ ...entry.scope.auditEntry, action: 'attachment', target: `${key}/${id}`, detail: file.filename });
+    const tooLarge = new UserFacingError(`This file is too large to open here (${fileSize(file.size)}).`);
+    const failed = new UserFacingError('This file could not be loaded.');
+
+    if (size === 'full') {
+      if (file.tooLarge) throw tooLarge;
+      const part = Number(req.payload?.part ?? 0);
+      const piece = await filePiece(entry, `${cacheKey}|${id}`, file, part);
+      if (!piece) throw failed;
+      if (part === 0 && entry.scope.auditEntry) {
+        await audit({ ...entry.scope.auditEntry, action: 'attachment', target: `${key}/${id}`, detail: file.filename });
+      }
+      return {
+        name: file.filename,
+        mimeType: file.image ? file.mimeType : 'application/octet-stream',
+        part,
+        parts: pieceCount(file.size),
+        data: piece.toString('base64'),
+      };
     }
 
-    const tooLarge = new UserFacingError(`This file is too large to open here (${fileSize(file.size)}).`);
     let data = null;
-    if (size !== 'full' && file.image && (size === 'thumb' || file.size > PREVIEW_DIRECT_BYTES)) {
+    if (file.image && (size === 'thumb' || file.size > PREVIEW_DIRECT_BYTES)) {
       const px = size === 'thumb' ? 160 : 1400;
       data = await fetchBytes(entry, `/rest/api/3/attachment/thumbnail/${id}?redirect=false&fallbackToDefault=false&width=${px}&height=${px}`);
       if (data && !data.type.startsWith('image/')) data = null;
     }
     if (!data) {
-      if (file.tooLarge) throw tooLarge;
+      if (file.size > PIECE_BYTES) throw tooLarge;
       data = await fetchBytes(entry, `/rest/api/3/attachment/content/${id}?redirect=false`);
       if (data && file.image) data.type = file.mimeType;
       else if (data) data.type = 'application/octet-stream';
     }
-    if (!data) throw new UserFacingError('This file could not be loaded.');
+    if (!data) throw failed;
     return { name: file.filename, mimeType: data.type, dataUri: `data:${data.type};base64,${data.buffer.toString('base64')}` };
   }),
 );

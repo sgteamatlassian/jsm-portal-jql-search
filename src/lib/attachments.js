@@ -14,8 +14,21 @@
 // by order and file name.
 import { adfToText } from './dashboards.js';
 
-/** Largest file handed to the browser in one call (the response of a Forge function is limited). */
-export const MAX_FILE_BYTES = 3 * 1024 * 1024;
+/**
+ * A Forge function may answer the page with at most 5 MB, and a file travels as base64 text (a third larger).
+ * So a file is handed over in pieces of PIECE_BYTES, one call each, and the page joins them.
+ */
+export const PIECE_BYTES = 2.5 * 1024 * 1024;
+/** Largest file handed to the browser at all; larger ones are listed but can't be opened. */
+export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+/** Number of calls a file of this size takes (at least one). */
+export const pieceCount = (size) => Math.max(1, Math.ceil((Number(size) || 0) / PIECE_BYTES));
+/** First and last byte (inclusive) of piece `part` of a file of `size` bytes, or null when there is no such piece. */
+export function pieceRange(size, part) {
+  if (!Number.isInteger(part) || part < 0 || part >= pieceCount(size)) return null;
+  const start = part * PIECE_BYTES;
+  return { start, end: Math.max(start, Math.min(Number(size) || 0, start + PIECE_BYTES) - 1) };
+}
 /** Files up to this size are used as they are for a preview; larger images are scaled down by Jira. */
 export const PREVIEW_DIRECT_BYTES = 400 * 1024;
 export const MAX_ATTACHMENTS = 100;
