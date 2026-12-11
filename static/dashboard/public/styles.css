@@ -183,3 +183,10 @@ html, body, #root { width: 100%; box-sizing: border-box; }
 .panel table { width: 100%; }
 .panel p { margin: 4px 0; }
 .msg strong { display: block; }
+
+/* JQL field with suggestions */
+.jql-input { position: relative; display: block; }
+.jql-input input { width: 100%; box-sizing: border-box; }
+.jql-suggestions { position: absolute; z-index: 20; top: 100%; left: 0; margin: 2px 0 0; padding: 4px 0; list-style: none; min-width: 220px; max-width: 100%; max-height: 300px; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 4px 12px rgba(9, 30, 66, 0.2); font-size: 14px; font-weight: 400; color: var(--text); }
+.jql-suggestions li { padding: 5px 12px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jql-suggestions li.active, .jql-suggestions li:hover { background: #deebff; }

@@ -260,6 +260,28 @@ sideways, and a 12-column table doesn't fit the portal's width.
 The UI is in `static/dashboard/src` and must be built before deploying: `npm run build:ui` (esbuild →
 `static/dashboard/build`, not committed).
 
+## Suggestions in the JQL field
+
+While typing in the JQL field of Reporting, a list under the field suggests what fits at the cursor: fields,
+operators, values, `AND` / `OR`, `ORDER BY` and its direction (Up/Down to choose, Enter or Tab to take, Escape
+to close). The logic is in `src/lib/suggest.js` (pure, unit-tested); the data comes once per viewer from the
+resolver `jqlSuggestions`:
+
+- **Fields**: a fixed list of system fields plus the approved custom fields. People fields (assignee, reporter)
+  are not suggested, and there is no syntax colouring or error marking.
+- **Type names**: from the workflows of the projects in the viewer's scope (at most 12 projects).
+- **Status names**: the statuses that tickets of those projects are in right now (whole project, found with a few
+  small searches and kept for 10 minutes). Workflow statuses that no ticket uses, such as helper steps named like
+  actions, are not suggested.
+- **Component and version names**: only for projects the organization's dedicated user is named in. The service
+  projects are shared by all organizations, so their components and versions are not suggested.
+- **Priority and resolution names**: the site-wide lists. Dates get a few relative values (`-7d`, `startOfMonth()`).
+- Queries the logic does not follow (`WAS`, `CHANGED`, functions with arguments) get no suggestion until the
+  next `AND` / `OR`.
+
+Suggestions only help typing. What a search returns is restricted exactly as before; a customer can still type
+any field or value by hand.
+
 ## Saved filters
 
 Filters only store a name and JQL. Every filter runs through the same visibility rule, so a filter

@@ -7,6 +7,7 @@ import {
   isIssueVisible,
   JqlRejectedError,
   matchingLevelNames,
+  quoteJql,
 } from './lib/jql.js';
 import {
   FilterInputError,
@@ -81,6 +82,7 @@ import {
   PREVIEW_DIRECT_BYTES,
   visibleAttachments,
 } from './lib/attachments.js';
+import { buildSuggestData } from './lib/suggest.js';
 
 const ADMIN_MODULE_KEY = 'jql-portal-admin';
 const CONFIG_KEY = 'config';
@@ -1561,6 +1563,106 @@ resolver.define(
     }
     if (!data) throw failed;
     return { name: file.filename, mimeType: data.type, dataUri: `data:${data.type};base64,${data.buffer.toString('base64')}` };
+  }),
+);
+
+const SUGGEST_TTL_MS = 10 * 60 * 1000;
+const SUGGEST_MAX_PROJECTS = 12;
+const suggestCache = new Map(); // Jira path -> { expires, names } (this instance only)
+
+/** Names from a Jira list endpoint, read as the app; [] when it can't be read. pick(json) returns the names. */
+async function suggestNames(path, pick) {
+  const hit = suggestCache.get(path);
+  if (hit && hit.expires > Date.now()) return hit.names;
+  let names = [];
+  try {
+    const res = await api.asApp().requestJira(assumeTrustedRoute(path), { headers: { Accept: 'application/json' } });
+    if (res.ok) names = pick(await res.json()) ?? [];
+    else console.warn(`suggestions ${path}: HTTP ${res.status}`);
+  } catch (e) {
+    console.warn(`suggestions ${path}: ${e.message}`);
+  }
+  if (suggestCache.size >= 300) suggestCache.clear();
+  suggestCache.set(path, { expires: Date.now() + SUGGEST_TTL_MS, names });
+  return names;
+}
+
+const USED_STATUS_ROUNDS = 25;
+
+/**
+ * Names of the statuses that tickets of a project are in right now (whole project, as the app), or null when
+ * that can't be found out. A workflow can hold statuses no ticket uses, including helper steps named like
+ * actions ("Assign to me"); those are not worth suggesting. Each round asks for tickets in a status not seen
+ * yet, so it takes about as many small searches as there are statuses in use. Kept for 10 minutes.
+ */
+async function usedStatuses(projectKey) {
+  const cacheKey = `used-statuses:${projectKey}`;
+  const hit = suggestCache.get(cacheKey);
+  if (hit && hit.expires > Date.now()) return hit.names;
+  let names = null;
+  try {
+    const found = new Set();
+    for (let round = 0; round < USED_STATUS_ROUNDS; round += 1) {
+      const rest = found.size ? ` AND status not in (${[...found].map(quoteJql).join(', ')})` : '';
+      const page = await searchPage(`project = ${quoteJql(projectKey)}${rest}`, ['status'], 100);
+      const before = found.size;
+      for (const i of page.issues ?? []) if (i.fields?.status?.name) found.add(i.fields.status.name);
+      if (found.size === before) break;
+    }
+    names = [...found];
+  } catch (e) {
+    console.warn(`suggestions: statuses in use of ${projectKey}: ${e.message}`);
+  }
+  suggestCache.set(cacheKey, { expires: Date.now() + SUGGEST_TTL_MS, names });
+  return names;
+}
+
+const namesOf = (list) => (Array.isArray(list) ? list : list?.values ?? []).map((x) => x?.name).filter(Boolean);
+
+/**
+ * Suggestion data for the JQL field, for the caller's (or view-as organization's) scope:
+ * { fields: [{ name, kind, values, aliases }] } (src/lib/suggest.js).
+ *  - Fields: a fixed list of system fields plus the admin-approved custom fields. No people fields.
+ *  - Type names: from the workflows of the projects in the scope. Status names: the statuses that tickets of
+ *    those projects are in right now (usedStatuses); the workflow's statuses if that can't be found out.
+ *  - Component and version names: only for projects the organization's dedicated user is named in. That user
+ *    may browse those projects, so their components and versions are not news to the organization. The
+ *    service projects are shared by all organizations, so their components and versions are not suggested.
+ *  - Priority and resolution names are site-wide lists.
+ * Suggestions only help typing: the search itself stays restricted as before.
+ */
+resolver.define(
+  'jqlSuggestions',
+  handle('Loading suggestions', async (req) => {
+    requireCustomer(req);
+    const [scope, ctx] = await Promise.all([getScope(req, req.payload?.viewAs, 'suggestions'), getChartContext()]);
+    const projects = scopeProjectKeys(scope.rules ?? []).filter((k) => /^[A-Z][A-Z0-9_]{1,19}$/.test(k)).sort();
+    const base = new Set(scope.baseProjects ?? projects);
+    const some = projects.slice(0, SUGGEST_MAX_PROJECTS);
+    const granted = scope.mapping ? some.filter((k) => !base.has(k)) : [];
+    const perProject = (keys, tail, pick) => Promise.all(keys.map((k) => suggestNames(`/rest/api/3/project/${k}/${tail}`, pick)));
+    const [workflows, inUse, components, versions, priorities, resolutions] = await Promise.all([
+      perProject(some, 'statuses', (types) => (types ?? []).map((t) => ({ type: t?.name, statuses: namesOf(t?.statuses) }))),
+      Promise.all(some.map(usedStatuses)),
+      perProject(granted, 'components', namesOf),
+      perProject(granted, 'versions', namesOf),
+      suggestNames('/rest/api/3/priority', namesOf),
+      suggestNames('/rest/api/3/resolution', namesOf),
+    ]);
+    const types = workflows.flat();
+    const statuses = inUse.flatMap((used, i) => used ?? workflows[i].flatMap((t) => t.statuses));
+    return buildSuggestData({
+      lists: {
+        projects,
+        types: types.map((t) => t.type),
+        statuses,
+        components: components.flat(),
+        versions: versions.flat(),
+        priorities,
+        resolutions,
+      },
+      customFields: ctx.customFields,
+    });
   }),
 );
 

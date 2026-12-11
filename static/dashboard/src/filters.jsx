@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { call } from './api';
 import { OrgPicker } from './editor';
+import { applySuggestion, jqlContext, suggestionsFor } from '../../../src/lib/suggest.js';
 
 // Saved filters, managed from the built-in "Quick search" dashboard.
 // A filter stores only a name + JQL; it always runs with the viewer's own scope.
@@ -36,6 +37,122 @@ export function FilterOptions({ filters }) {
         ))}
       </optgroup>
     ) : null,
+  );
+}
+
+/**
+ * The JQL field with suggestions under it (fields, operators, values, AND/OR, ORDER BY), similar to Jira's own
+ * search. The suggestion data is loaded once per viewer when the field is first used; without it the field is
+ * a plain text field. Up/Down choose, Enter or Tab take a suggestion, Escape closes the list; Enter without a
+ * chosen suggestion runs the search.
+ */
+export function JqlInput({ value, onChange, onEnter, viewAs }) {
+  const ref = useRef(null);
+  const [data, setData] = useState(null);
+  const [cursor, setCursor] = useState(0);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const wanted = useRef(null); // the viewer the data was asked for
+  const place = useRef(null); // cursor position to restore after a suggestion was taken
+
+  useEffect(() => {
+    setData(null);
+    wanted.current = null;
+  }, [viewAs]);
+
+  const loadData = () => {
+    const who = viewAs || '';
+    if (wanted.current === who) return;
+    wanted.current = who;
+    call('jqlSuggestions', { viewAs: viewAs || undefined }).then((r) => wanted.current === who && !r.error && setData(r));
+  };
+
+  useEffect(() => {
+    if (place.current === null || !ref.current) return;
+    ref.current.setSelectionRange(place.current, place.current);
+    place.current = null;
+  });
+
+  const context = open && data ? jqlContext(value, cursor) : null;
+  const list = context ? suggestionsFor(context, data) : [];
+  const sync = (el) => setCursor(el.selectionStart ?? el.value.length);
+
+  const take = (s) => {
+    const next = applySuggestion(value, context, s.insert);
+    place.current = next.cursor;
+    setCursor(next.cursor);
+    setActive(-1);
+    onChange(next.text);
+    ref.current?.focus();
+  };
+
+  const onKeyDown = (e) => {
+    if (list.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      setActive((a) => (a + step + list.length + (a < 0 && step < 0 ? 1 : 0)) % list.length);
+    } else if (list.length && active >= 0 && (e.key === 'Enter' || e.key === 'Tab')) {
+      e.preventDefault();
+      take(list[active]);
+    } else if (list.length && e.key === 'Escape') {
+      e.stopPropagation();
+      setOpen(false);
+    } else if (e.key === 'Enter') {
+      setOpen(false);
+      onEnter();
+    }
+  };
+
+  return (
+    <span className="jql-input">
+      <input
+        ref={ref}
+        value={value}
+        placeholder='e.g. status = "In Analysis" ORDER BY updated DESC'
+        autoComplete="off"
+        spellCheck={false}
+        role="combobox"
+        aria-expanded={list.length > 0}
+        aria-autocomplete="list"
+        onFocus={(e) => {
+          loadData();
+          sync(e.target);
+          setOpen(true);
+        }}
+        onBlur={() => setOpen(false)}
+        onChange={(e) => {
+          onChange(e.target.value);
+          sync(e.target);
+          setOpen(true);
+          setActive(-1);
+        }}
+        onKeyUp={(e) => ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) && sync(e.target)}
+        onClick={(e) => {
+          sync(e.target);
+          setOpen(true);
+        }}
+        onKeyDown={onKeyDown}
+      />
+      {list.length > 0 && (
+        <ul className="jql-suggestions" role="listbox">
+          {list.map((s, i) => (
+            <li
+              key={s.label}
+              role="option"
+              aria-selected={i === active}
+              className={i === active ? 'active' : ''}
+              // mousedown, not click: the field must not lose focus first
+              onMouseDown={(e) => {
+                e.preventDefault();
+                take(s);
+              }}
+            >
+              {s.label}
+            </li>
+          ))}
+        </ul>
+      )}
+    </span>
   );
 }
 
@@ -118,12 +235,7 @@ export function FilterBar({ filters, isAuthor, orgNames, needOrgs, viewAs, onRun
         </label>
         <label className="grow">
           JQL
-          <input
-            value={jql}
-            placeholder='e.g. status = "In Analysis" ORDER BY updated DESC'
-            onChange={(e) => setJql(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && onRun(jql, current?.gadgets ?? [])}
-          />
+          <JqlInput value={jql} onChange={setJql} onEnter={() => onRun(jql, current?.gadgets ?? [])} viewAs={viewAs} />
         </label>
         <button className="primary" onClick={() => onRun(jql, current?.gadgets ?? [])}>
           Search
