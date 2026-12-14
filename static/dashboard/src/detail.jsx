@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { router } from '@forge/bridge';
-import { call, dateTime, initials, relativeTime } from './api';
+import { router, view } from '@forge/bridge';
+import { call, copyText, customerLink, dateTime, initials, relativeTime } from './api';
 import { TicketLink } from './table';
 
 const fileSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
@@ -107,6 +107,45 @@ function Blocks({ blocks, load, onOpen }) {
  * Read-only ticket view inside the app, for tickets without a portal page (mapped projects).
  * The resolver re-checks visibility and returns only approved fields and the comments customers may read.
  */
+/**
+ * A link to this ticket that can be shared (e.g. in release notes): the help centre's address with the key.
+ * Opening it shows the ticket in this view, for readers who are allowed to see it. Copying may be blocked
+ * inside the app's frame, so the link is also shown to copy by hand.
+ */
+function CopyLink({ ticketKey }) {
+  const [link, setLink] = useState(null);
+  const [copied, setCopied] = useState(false);
+  const field = useRef(null);
+  const show = async () => {
+    let url = '';
+    try {
+      url = customerLink((await view.getContext()).siteUrl, ticketKey);
+    } catch {
+      // without the site address the link can't be built
+    }
+    if (!url) return;
+    setCopied(false);
+    setLink(url);
+  };
+  useEffect(() => {
+    setLink(null);
+    setCopied(false);
+  }, [ticketKey]);
+  // The field is on the page before copying, so the older way of copying has something to select.
+  useEffect(() => {
+    if (link && !copied) copyText(link, field.current).then((ok) => ok && setCopied(true));
+  }, [link]);
+  return (
+    <span className="copy-link">
+      {link && <input ref={field} readOnly value={link} aria-label="Link to this ticket" onFocus={(e) => e.target.select()} />}
+      {copied && <span className="copied">Copied</span>}
+      <button className="subtle" onClick={show} title="A link to this ticket for readers who may see it">
+        Copy link
+      </button>
+    </span>
+  );
+}
+
 export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = '← Back' }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
@@ -240,6 +279,7 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = 
             {icon && <img className="type" src={icon} alt={data.type.name} title={data.type.name} />}
             <span>{ticketKey}</span>
           </span>
+          <CopyLink ticketKey={ticketKey} />
         </div>
         {!data && !error && <p>Loading…</p>}
         {error && <div className="msg error">{error}</div>}

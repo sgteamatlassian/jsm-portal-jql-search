@@ -9,6 +9,33 @@ export const call = async (name, payload) => {
   }
 };
 
+/** The link a customer can open to see a ticket in the read-only view (index.jsx, LinkOpener). */
+export const customerLink = (siteUrl, key) => {
+  const site = String(siteUrl ?? '').replace(/\/$/, '');
+  return site ? `${site}/servicedesk/customer/portals?ticket=${encodeURIComponent(key)}` : '';
+};
+
+/**
+ * Copies text to the clipboard: true if it worked. Inside the app's frame the clipboard is often closed to
+ * scripts, so the older way through a selected field is tried as well (pass the field showing the text).
+ */
+export const copyText = async (text, field) => {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // fall through to the selected field
+  }
+  try {
+    if (!field) return false;
+    field.focus();
+    field.select();
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  }
+};
+
 export const openUrl = (e, url) => {
   e?.preventDefault();
   if (url) router.navigate(url);

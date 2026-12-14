@@ -8,6 +8,7 @@ import { ColumnsEditor, DashboardEditor, DEFAULT_COLUMNS } from './editor';
 import { TableGadget } from './table';
 import { FilterBar, quickSearchStore } from './filters';
 import { LinkedRequestsPanel } from './panel';
+import { CustomerLinkPanel } from './customer-link';
 
 // Custom UI "Reporting" (portal user menu, opened as a fullscreen modal). The same resource is also the
 // "Linked Requests" panel on a portal request (panel.jsx) and the ticket view that panel opens (TicketOnly).
@@ -437,14 +438,43 @@ function Launcher() {
 }
 
 /** One ticket in the read-only view, opened from the Linked Requests panel as a fullscreen modal. */
-function TicketOnly({ ticketKey }) {
+function TicketOnly({ ticketKey, fromLink = false }) {
   const [key, setKey] = useState(ticketKey);
   // Back returns from a linked ticket to the one that was opened, and from there closes the modal.
   const back = () => (key !== ticketKey ? setKey(ticketKey) : view.close().catch(() => {}));
-  return <DetailView ticketKey={key} viewAs="" onClose={back} onDetail={setKey} />;
+  return <DetailView ticketKey={key} viewAs="" onClose={back} onDetail={setKey} closeLabel={fromLink ? '✕ Close' : undefined} />;
 }
 
 const PANEL_MODULE_KEY = 'linked-requests-panel';
+const LINK_MODULE_KEY = 'ticket-link-opener';
+const CUSTOMER_LINK_MODULE_KEY = 'customer-link';
+
+/** The ticket key in a page address like …/servicedesk/customer/portals?ticket=SLV-123, or null. */
+export function ticketFromAddress(address) {
+  try {
+    const key = new URL(String(address)).searchParams.get('ticket') ?? '';
+    return /^[A-Z][A-Z0-9_]*-\d+$/.test(key) ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The app's footer on the help centre's start page. It shows nothing; when the page address names a ticket
+ * (a shared link), it opens that ticket's read-only view in full screen.
+ */
+function LinkOpener({ address }) {
+  useEffect(() => {
+    const key = ticketFromAddress(address);
+    if (!key) return;
+    try {
+      new Modal({ resource: 'dashboard-ui', size: 'fullscreen', title: key, context: { ticket: key, link: true } }).open().catch(() => {});
+    } catch {
+      // the ticket simply doesn't open
+    }
+  }, [address]);
+  return null;
+}
 
 function App() {
   const [ctx, setCtx] = useState(null);
@@ -455,8 +485,12 @@ function App() {
   if (!ctx) return null;
   // A modal keeps the module of whatever opened it, so what the modal was opened for is checked first.
   const ext = ctx.extension ?? {};
-  if (ext.modal?.ticket) return <TicketOnly ticketKey={String(ext.modal.ticket)} />;
+  if (ext.modal?.ticket) return <TicketOnly ticketKey={String(ext.modal.ticket)} fromLink={Boolean(ext.modal.link)} />;
   if (ext.modal?.fullscreen) return <Reporting />;
+  if (ctx.moduleKey === CUSTOMER_LINK_MODULE_KEY || String(ext.type ?? '').endsWith('issueContext')) {
+    return <CustomerLinkPanel issueKey={ext.issue?.key} siteUrl={ctx.siteUrl} />;
+  }
+  if (ctx.moduleKey === LINK_MODULE_KEY || String(ext.type ?? '').endsWith('portalFooter')) return <LinkOpener address={ext.location} />;
   if (ctx.moduleKey === PANEL_MODULE_KEY || String(ext.type ?? '').endsWith('portalRequestDetailPanel')) {
     return <LinkedRequestsPanel requestKey={ext.request?.key} />;
   }

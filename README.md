@@ -196,6 +196,15 @@ managed in Jira, not in the app. An organization switches over as soon as the us
   - PDF: a print view of the table with the same cells as on screen (status labels, initials, tags, icons),
     which opens the browser's print dialog; "Save as PDF" there gives the file (A4 landscape, header row
     repeated on every page). Long values wrap instead of being cut.
+- **Shareable ticket links** (e.g. for release notes): "Copy link" in the ticket view gives
+  `<site>/servicedesk/customer/portals?ticket=KEY`. The app's footer module on the help centre's start page
+  (`ticket-link-opener`; it shows nothing but takes up a strip at the bottom of that page) reads the key from
+  the page address and opens the ticket's read-only view in full screen. The link grants nothing: the ticket
+  loads through the same access check as in Reporting, so a reader who may not see it gets the usual "does not
+  exist or you are not allowed to see it".
+  Developers get the link on the item itself: the issue view of **software projects** in Jira has a "Customer
+  link" entry in the details on the right (module `customer-link`) with the link and a copy button. Nothing is
+  stored on the issue. The pattern is fixed, so links can also be written by hand or generated.
 - The **work type** is shown by name: as the table column "Work type" (icon and name), as a field to group
   charts by, and as the first field in the ticket view's "Details".
 - Not covered by the rules: Browse permission granted only through "Reporter"/"Assignee", or security levels

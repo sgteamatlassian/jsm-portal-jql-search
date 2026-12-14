@@ -18,6 +18,23 @@ modules:
         - customer
         - unlicensed
 
+  # Shareable ticket links (e.g. for release notes): <site>/servicedesk/customer/portals?ticket=KEY.
+  # This footer on the help centre's start page shows nothing; it reads the key from the page address
+  # (extension.location) and opens the ticket's read-only view (static/dashboard/src/index.jsx,
+  # LinkOpener). Who may see the ticket is decided as everywhere else, when the view loads it.
+  jiraServiceManagement:portalFooter:
+    - key: ticket-link-opener
+      resource: dashboard-ui
+      resolver:
+        function: resolver
+      viewportSize: xsmall
+      pages:
+        - help_center
+      unlicensedAccess:
+        # portal-only customers / users without a Jira license
+        - customer
+        - unlicensed
+
   # "Linked Requests" on a portal request: linked PR and IR tickets plus the request's attachments.
   # Custom UI, the same resource as Reporting (static/dashboard/src/panel.jsx): only Custom UI can open the
   # fullscreen ticket view (@forge/bridge Modal) that a linked key leads to.
@@ -33,6 +50,17 @@ modules:
         - unlicensed
 
   # Admin configuration (allowed projects, organization mappings, panel settings)
+  # "Customer link" on the issue view of software projects: the shareable link to the item's read-only view
+  # in the portal (see ticket-link-opener), with a copy button. Nothing is stored on the issue.
+  # static/dashboard/src/customer-link.jsx
+  jira:issueContext:
+    - key: customer-link
+      title: Customer link
+      label: Customer link
+      resource: dashboard-ui
+      displayConditions:
+        projectType: software
+
   jira:adminPage:
     - key: jql-portal-admin
       title: Portal JQL search
