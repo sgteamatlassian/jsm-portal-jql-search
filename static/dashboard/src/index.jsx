@@ -101,14 +101,16 @@ function ChartGadget({ gadget, viewAs, reloadKey }) {
 
 function Gadget({ gadget, viewAs, onDetail, reloadKey }) {
   const title = gadget.title || (gadget.type === 'table' ? 'Filter results' : typeLabel(gadget.type));
+  const [slot, setSlot] = useState(null); // where the table puts its Export button, next to the title
   return (
     // Tables always take the full row; charts marked "side by side" share a row (up to three, see styles.css).
     <section className={`gadget ${gadget.type !== 'table' && gadget.width === 'half' ? 'half' : 'full'}`}>
       <div className="gadget-head">
         <h2>{gadget.type === 'table' ? `Filter Results: ${title}` : title}</h2>
+        {gadget.type === 'table' && <span className="head-slot" ref={setSlot} />}
       </div>
       {gadget.type === 'table' ? (
-        <TableGadget gadget={gadget} viewAs={viewAs} onDetail={onDetail} reloadKey={reloadKey} />
+        <TableGadget gadget={gadget} viewAs={viewAs} onDetail={onDetail} reloadKey={reloadKey} slot={slot} />
       ) : (
         <ChartGadget gadget={gadget} viewAs={viewAs} reloadKey={reloadKey} />
       )}

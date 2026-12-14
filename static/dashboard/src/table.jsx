@@ -254,7 +254,7 @@ function PrintView({ title, lines, columns, rows, icons, onClose }) {
  * "Filter results" gadget. Sorting and paging run on the server (validated ORDER BY, Jira page tokens),
  * so the order is correct across all matching tickets, not just one page.
  */
-export function TableGadget({ gadget, viewAs, onDetail, reloadKey }) {
+export function TableGadget({ gadget, viewAs, onDetail, reloadKey, slot }) {
   const [sort, setSort] = useState(gadget.sort ?? null);
   const [tokens, setTokens] = useState([null]); // page tokens; index = page number
   const [page, setPage] = useState(0);
@@ -367,11 +367,10 @@ export function TableGadget({ gadget, viewAs, onDetail, reloadKey }) {
   const from = page * gadget.pageSize + 1;
   const minutes = data?.refreshed ? Math.floor((Date.now() - new Date(data.refreshed)) / 60000) : null;
 
-  return (
-    <>
-      <div className="gadget-tools">
+  // Shown right after the table's title (in the slot the page hands in), so it is found where the eye starts.
+  const exportControl = (
         <span className="export">
-          <button className="subtle" onClick={() => setExportMenu(!exportMenu)} disabled={Boolean(exporting) || !rows.length} aria-expanded={exportMenu} title="Export all matching tickets">
+          <button className="export-btn" onClick={() => setExportMenu(!exportMenu)} disabled={Boolean(exporting) || !rows.length} aria-expanded={exportMenu} title="Export all matching tickets">
             {exporting || 'Export ▾'}
           </button>
           {exportMenu && (
@@ -385,6 +384,12 @@ export function TableGadget({ gadget, viewAs, onDetail, reloadKey }) {
             </span>
           )}
         </span>
+  );
+
+  return (
+    <>
+      <div className="gadget-tools">
+        {slot ? createPortal(exportControl, slot) : exportControl}
         <button className="subtle icon" onClick={() => nudge(-400)} title="Scroll left" aria-label="Scroll left">
           ◀
         </button>

@@ -333,7 +333,13 @@ button.subtle:hover { background: var(--hover); }
 
 /* Export menu in a table's header */
 .export { position: relative; }
-.export-menu { position: absolute; top: 100%; right: 0; z-index: 5; display: flex; flex-direction: column; min-width: 170px; padding: 4px 0; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 4px 12px rgba(9, 30, 66, 0.2); }
+/* The button sits right after the table's title and looks like a button, so it is not overlooked. */
+.gadget-head:has(.head-slot) { justify-content: flex-start; gap: 12px; padding-right: 150px; }
+.gadget-head:has(.head-slot) h2 { padding-right: 0; }
+.head-slot { flex: none; }
+button.export-btn { min-height: 28px; background: var(--surface); border: 1px solid var(--border); color: var(--text); font-weight: 500; white-space: nowrap; }
+button.export-btn:hover:not(:disabled) { background: var(--hover); }
+.export-menu { position: absolute; top: 100%; left: 0; z-index: 5; display: flex; flex-direction: column; min-width: 170px; padding: 4px 0; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 4px 12px rgba(9, 30, 66, 0.2); }
 .export-menu button { background: transparent; text-align: left; border-radius: 0; white-space: nowrap; }
 .export-menu button:hover { background: var(--hover); }
 
