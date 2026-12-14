@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { router } from '@forge/bridge';
 import { call, dateTime, initials, relativeTime } from './api';
 import { TicketLink } from './table';
 
@@ -237,6 +238,12 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
             {icon && <img className="type" src={icon} alt={data.type.name} title={data.type.name} />}
             <span>{ticketKey}</span>
           </span>
+          {data?.portal && (
+            // A new tab, so this view and the results behind it stay open.
+            <a className="open-portal" href={data.portal} onClick={(e) => (e.preventDefault(), router.open(data.portal))} title="Open this request in the portal (new tab) to comment or act on it">
+              Open in portal ↗
+            </a>
+          )}
         </div>
         {!data && !error && <p>Loading…</p>}
         {error && <div className="msg error">{error}</div>}

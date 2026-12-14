@@ -1555,8 +1555,9 @@ async function visibleKeys(keys, scope) {
 }
 
 /**
- * Where a key opens: the portal for tickets of the admin-selected service projects (customers have
- * portal access there), otherwise the app's read-only detail view (mapped projects such as SGSTLG).
+ * Where a key opens: always the app's read-only detail view, so opening a ticket never leaves Reporting.
+ * Tickets of the admin-selected service projects (customers have portal access there) also carry their
+ * portal address, which the detail view offers as "Open in portal" for commenting and acting on it.
  */
 async function linkTargets() {
   const [desks, baseUrl, config] = await Promise.all([getServiceDesks(), getBaseUrl(), getConfig()]);
@@ -1565,7 +1566,7 @@ async function linkTargets() {
   return (key) => {
     const project = key.split('-')[0];
     const desk = portalProjects.has(project) && deskByProject.get(project);
-    return desk ? { url: `${baseUrl}/servicedesk/customer/portal/${desk}/${key}` } : { detail: true };
+    return desk ? { detail: true, portal: `${baseUrl}/servicedesk/customer/portal/${desk}/${key}` } : { detail: true };
   };
 }
 

@@ -370,3 +370,7 @@ body.printing #root { display: none; }
   .print-table tr { break-inside: avoid; }
   .scroll.print-table { border-radius: 0; }
 }
+
+/* Ticket view: link to the request in the portal, at the right of the Back line */
+.sheet-head .open-portal { margin-left: auto; display: inline-flex; align-items: center; min-height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 3px; color: var(--text); font-weight: 500; text-decoration: none; white-space: nowrap; }
+.sheet-head .open-portal:hover { background: var(--hover); }
