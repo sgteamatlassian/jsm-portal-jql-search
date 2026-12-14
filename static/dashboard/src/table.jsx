@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { buildXlsx, EXPORT_MAX_ROWS, exportCell, exportWidth } from '../../../src/lib/xlsx.js';
-import { call, initials, nameColour, openUrl, shortDateTime, openInNewTab } from './api';
+import { call, initials, nameColour, openUrl, shortDateTime } from './api';
 
 /** A key (or summary) that opens the portal request, or the app's read-only view for other projects. */
 export function TicketLink({ target, children, className = '', onDetail }) {
@@ -14,14 +14,7 @@ export function TicketLink({ target, children, className = '', onDetail }) {
   }
   if (target.detail) {
     return (
-      // Every ticket opens in a new browser tab (api.js, openInNewTab), so the results stay as they are.
-      <a
-        className={className}
-        href="#"
-        title="Opens in a new tab"
-        onClick={(e) => (e.preventDefault(), openInNewTab(target.key))}
-        onAuxClick={(e) => e.button === 1 && (e.preventDefault(), openInNewTab(target.key))}
-      >
+      <a className={className} href="#" onClick={(e) => (e.preventDefault(), onDetail(target.key))}>
         {children}
       </a>
     );
@@ -258,6 +251,42 @@ function PrintView({ title, lines, columns, rows, icons, onClose }) {
 }
 
 /**
+ * Where the reader was in each table (page and sort order), kept in this browser so a table comes back on
+ * the same page when Reporting is opened again. An entry only counts for the same query, columns and view.
+ */
+const TABLE_STATES_MAX = 30;
+const tableStateStore = {
+  all() {
+    try {
+      const v = JSON.parse(localStorage.getItem('table-state') ?? '{}');
+      return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+    } catch {
+      return {};
+    }
+  },
+  // One entry per table and signature, so a table that briefly shows another query or view while Reporting
+  // starts up doesn't overwrite the place that is to be taken up again.
+  get(id, signature) {
+    const s = this.all()[`${id}|${signature}`];
+    const ok = s && Number.isInteger(s.page) && s.page >= 0 && Array.isArray(s.tokens) && s.tokens.length > s.page;
+    return ok ? s : null;
+  },
+  set(id, signature, state) {
+    try {
+      const all = this.all();
+      const key = `${id}|${signature}`;
+      delete all[key];
+      all[key] = state; // newest last
+      const keys = Object.keys(all);
+      for (const k of keys.slice(0, Math.max(0, keys.length - TABLE_STATES_MAX))) delete all[k];
+      localStorage.setItem('table-state', JSON.stringify(all));
+    } catch {
+      // not remembered, the table itself still works
+    }
+  },
+};
+
+/**
  * "Filter results" gadget. Sorting and paging run on the server (validated ORDER BY, Jira page tokens),
  * so the order is correct across all matching tickets, not just one page.
  */
@@ -267,6 +296,8 @@ export function TableGadget({ gadget, viewAs, onDetail, reloadKey, slot }) {
   const [page, setPage] = useState(0);
   const [data, setData] = useState(null);
   const [total, setTotal] = useState(null);
+  const totalRef = useRef(null); // the total as last shown, for remembering it with the page
+  totalRef.current = total;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [, tick] = useState(0);
@@ -276,7 +307,12 @@ export function TableGadget({ gadget, viewAs, onDetail, reloadKey, slot }) {
   const scrollRef = useRef(null);
   const nudge = (dx) => scrollRef.current?.scrollBy({ left: dx, behavior: 'smooth' });
 
-  const load = async (pageIndex, tokenList = tokens, sortNow = sort) => {
+  // What a remembered page belongs to: another query, column set, page size or view starts at page one.
+  const signature = JSON.stringify([gadget.jql, gadget.columns, gadget.sort ?? null, gadget.pageSize, viewAs || '']);
+
+  const latest = useRef(0); // only the answer to the newest request is shown (an older, slower one is dropped)
+  const load = async (pageIndex, tokenList = tokens, sortNow = sort, kept = null) => {
+    const request = ++latest.current;
     setLoading(true);
     setError(null);
     const res = await call('tableData', {
@@ -287,19 +323,30 @@ export function TableGadget({ gadget, viewAs, onDetail, reloadKey, slot }) {
       pageToken: tokenList[pageIndex] ?? undefined,
       viewAs: viewAs || undefined,
     });
+    if (request !== latest.current) return;
+    // A remembered page whose place in the results is no longer valid: start again at page one.
+    if (res.error && kept && pageIndex > 0) return load(0, [null], sortNow);
     setLoading(false);
     if (res.error) return setError(res.error);
     setData(res);
     setPage(pageIndex);
-    if (pageIndex === 0) setTotal(res.total);
+    const totalNow = pageIndex === 0 ? res.total : kept ? kept.total ?? null : totalRef.current;
+    setTotal(totalNow);
     const next = [...tokenList.slice(0, pageIndex + 1)];
     if (res.nextPageToken) next[pageIndex + 1] = res.nextPageToken;
     setTokens(next);
+    tableStateStore.set(gadget.id, signature, { sort: sortNow, page: pageIndex, tokens: next, total: totalNow });
   };
 
   useEffect(() => {
-    setSort(gadget.sort ?? null);
-    load(0, [null], gadget.sort ?? null);
+    const kept = tableStateStore.get(gadget.id, signature);
+    if (kept) {
+      setSort(kept.sort ?? null);
+      load(kept.page, kept.tokens, kept.sort ?? null, kept);
+    } else {
+      setSort(gadget.sort ?? null);
+      load(0, [null], gadget.sort ?? null);
+    }
   }, [gadget.jql, JSON.stringify(gadget.columns), JSON.stringify(gadget.sort), gadget.pageSize, viewAs, reloadKey]);
 
   useEffect(() => {

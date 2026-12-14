@@ -9,47 +9,6 @@ export const call = async (name, payload) => {
   }
 };
 
-// --- A ticket in a new browser tab -------------------------------------------------------------------------
-// The read-only ticket view has no address of its own. So the key is left in the browser's storage and a
-// portal page is opened in a new tab; there the app's footer module (index.jsx, TabOpener) picks the key up
-// and opens the view. Both frames are this same resource, so they share the storage.
-const HANDOFF_KEY = 'open-ticket';
-const HANDOFF_MAX_AGE_MS = 60000;
-const tabContext = { viewAs: '', home: '/servicedesk/customer/portals' };
-/** Reporting tells here which organization is viewed and which portal page a new tab should load. */
-export const setTabContext = (next) => Object.assign(tabContext, next);
-
-// Several tickets can be clicked before their tabs have loaded, so the keys wait in a list; every new tab
-// takes the oldest one that is still fresh.
-const readHandoffs = () => {
-  const list = JSON.parse(window.localStorage.getItem(HANDOFF_KEY) || '[]');
-  return (Array.isArray(list) ? list : []).filter((h) => h && Date.now() - h.at <= HANDOFF_MAX_AGE_MS);
-};
-
-export const openInNewTab = (key) => {
-  try {
-    window.localStorage.setItem(HANDOFF_KEY, JSON.stringify([...readHandoffs(), { key, viewAs: tabContext.viewAs, at: Date.now() }]));
-  } catch {
-    return; // no storage: nothing to hand over
-  }
-  // The key in the address is for the reader only (tab, history, bookmarks show which ticket it is); the
-  // portal ignores it and the app can't read it, the handover above is what opens the ticket.
-  router.open(`${tabContext.home}?ticket=${encodeURIComponent(key)}`).catch(() => {});
-};
-
-/** The ticket a new tab was opened for, once: { key, viewAs } or null. */
-export const takeHandoff = () => {
-  try {
-    const [first, ...rest] = readHandoffs();
-    if (rest.length) window.localStorage.setItem(HANDOFF_KEY, JSON.stringify(rest));
-    else window.localStorage.removeItem(HANDOFF_KEY);
-    if (!first || typeof first.key !== 'string' || !/^[A-Z][A-Z0-9_]*-\d+$/.test(first.key)) return null;
-    return { key: first.key, viewAs: typeof first.viewAs === 'string' ? first.viewAs : '' };
-  } catch {
-    return null;
-  }
-};
-
 export const openUrl = (e, url) => {
   e?.preventDefault();
   if (url) router.navigate(url);

@@ -18,24 +18,6 @@ modules:
         - customer
         - unlicensed
 
-  # Opens a ticket's read-only view in a new browser tab. The view has no address of its own, so "Open in
-  # new tab" leaves the key in the browser's storage and opens a portal start page; this footer (it shows
-  # nothing) picks the key up there and opens the view (static/dashboard/src/index.jsx, TabOpener).
-  jiraServiceManagement:portalFooter:
-    - key: ticket-tab-opener
-      resource: dashboard-ui
-      resolver:
-        function: resolver
-      viewportSize: xsmall
-      pages:
-        - help_center
-        - portal
-      unlicensedAccess:
-        # portal-only customers / users without a Jira license (without this the footer is not loaded for
-        # them and the new tab only shows the portal)
-        - customer
-        - unlicensed
-
   # "Linked Requests" on a portal request: linked PR and IR tickets plus the request's attachments.
   # Custom UI, the same resource as Reporting (static/dashboard/src/panel.jsx): only Custom UI can open the
   # fullscreen ticket view (@forge/bridge Modal) that a linked key leads to.

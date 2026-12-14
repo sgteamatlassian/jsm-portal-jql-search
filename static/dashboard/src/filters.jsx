@@ -187,14 +187,52 @@ export function JqlInput({ value, onChange, onEnter, viewAs }) {
  * Quick search bar: pick a saved filter or type JQL, run it, and save / update / delete filters.
  * `onRun(jql, gadgets)` runs the table below plus the filter's own chart gadgets.
  */
-export function FilterBar({ filters, isAuthor, orgNames, needOrgs, viewAs, onRun, onFiltersChanged }) {
-  const [selected, setSelected] = useState('');
-  const [jql, setJql] = useState('');
+/**
+ * The quick search as it was last run (chosen filter and query), kept in this browser so it is still there
+ * when Reporting is opened again, e.g. after a visit to a request in the portal.
+ */
+export const quickSearchStore = {
+  get() {
+    try {
+      const v = JSON.parse(localStorage.getItem('quick-search') ?? 'null');
+      return { selected: typeof v?.selected === 'string' ? v.selected : '', jql: typeof v?.jql === 'string' ? v.jql.slice(0, 5000) : '' };
+    } catch {
+      return { selected: '', jql: '' };
+    }
+  },
+  set(v) {
+    try {
+      if (v.selected || v.jql) localStorage.setItem('quick-search', JSON.stringify(v));
+      else localStorage.removeItem('quick-search');
+    } catch {
+      // not remembered, the search itself still runs
+    }
+  },
+};
+
+export function FilterBar({ filters, isAuthor, orgNames, needOrgs, viewAs, onRun: runSearch, onFiltersChanged }) {
+  const [selected, setSelected] = useState(() => quickSearchStore.get().selected);
+  const [jql, setJql] = useState(() => quickSearchStore.get().jql);
   const [form, setForm] = useState(null); // { mode: 'new'|'edit', name, shareMode, targets }
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const current = findFilter(filters, selected);
+  // Every search that runs is remembered, with the filter it belongs to.
+  const onRun = (query, gadgets, filterValue = selected) => {
+    quickSearchStore.set({ selected: filterValue, jql: query });
+    runSearch(query, gadgets);
+  };
+  // The remembered search runs again once the saved filters are known (their charts belong to it). A
+  // remembered filter that is gone, or not visible in this view, leaves just the query.
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current || !filters) return;
+    restored.current = true;
+    if (!selected && !jql) return;
+    if (selected && !current) setSelected('');
+    runSearch(jql, current?.gadgets ?? []);
+  }, [filters]);
   const canEdit = !viewAs && (current?.kind === 'mine' || current?.kind === 'publishedByMe');
 
   const pick = (value) => {
@@ -205,7 +243,7 @@ export function FilterBar({ filters, isAuthor, orgNames, needOrgs, viewAs, onRun
     const f = findFilter(filters, value);
     const next = f ? f.jql : '';
     setJql(next);
-    onRun(next, f?.gadgets ?? []);
+    onRun(next, f?.gadgets ?? [], value);
   };
 
   const openForm = (mode) => {
@@ -234,7 +272,7 @@ export function FilterBar({ filters, isAuthor, orgNames, needOrgs, viewAs, onRun
     setSelected(`${kind}:${res.filter.id}`);
     setForm(null);
     setMsg({ kind: 'success', text: form.mode === 'edit' ? 'Filter updated.' : `Saved filter “${res.filter.name}”.` });
-    onRun(jql, res.filter.gadgets ?? []);
+    onRun(jql, res.filter.gadgets ?? [], `${kind}:${res.filter.id}`);
   };
 
   const remove = async () => {
@@ -246,7 +284,7 @@ export function FilterBar({ filters, isAuthor, orgNames, needOrgs, viewAs, onRun
     await onFiltersChanged();
     setSelected('');
     setJql('');
-    onRun('', []);
+    onRun('', [], '');
     setMsg({ kind: 'success', text: 'Filter deleted.' });
   };
 

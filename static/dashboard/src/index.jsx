@@ -1,12 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Modal, view } from '@forge/bridge';
-import { call, setTabContext, takeHandoff, typeLabel } from './api';
+import { call, typeLabel } from './api';
 import { Chart } from './charts';
 import { DetailView } from './detail';
 import { ColumnsEditor, DashboardEditor, DEFAULT_COLUMNS } from './editor';
 import { TableGadget } from './table';
-import { FilterBar } from './filters';
+import { FilterBar, quickSearchStore } from './filters';
 import { LinkedRequestsPanel } from './panel';
 
 // Custom UI "Reporting" (portal user menu, opened as a fullscreen modal). The same resource is also the
@@ -35,6 +35,24 @@ const quickColumnsStore = {
       else localStorage.removeItem('quick-columns');
     } catch {
       // storage may be blocked in the iframe; the choice then lasts for this visit
+    }
+  },
+};
+/** The organization last viewed as (authors only), kept in this browser. */
+const viewAsStore = {
+  get: () => {
+    try {
+      return localStorage.getItem('view-as') || '';
+    } catch {
+      return '';
+    }
+  },
+  set: (v) => {
+    try {
+      if (v) localStorage.setItem('view-as', v);
+      else localStorage.removeItem('view-as');
+    } catch {
+      /* private mode */
     }
   },
 };
@@ -139,7 +157,8 @@ function Reporting() {
   const [detailKey, setDetailKey] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState(null);
-  const [quick, setQuick] = useState({ jql: '', gadgets: [] });
+  // Starts with the remembered query, so the table doesn't first load all tickets (FilterBar adds the charts).
+  const [quick, setQuick] = useState(() => ({ jql: quickSearchStore.get().jql, gadgets: [] }));
   const [quickColumns, setQuickColumns] = useState(quickColumnsStore.get());
   const [pickingColumns, setPickingColumns] = useState(false);
 
@@ -178,6 +197,19 @@ function Reporting() {
   useEffect(() => {
     if (context?.isAuthor) needOrgs();
   }, [context]);
+  // The organization viewed last time is taken up again once it is known that the reader may still view it.
+  const viewAsRestored = useRef(false);
+  useEffect(() => {
+    if (viewAsRestored.current || !context?.isAuthor || !Array.isArray(orgNames)) return;
+    viewAsRestored.current = true;
+    const kept = viewAsStore.get();
+    if (kept && orgNames.includes(kept)) setViewAs(kept);
+    else if (kept) viewAsStore.set('');
+  }, [context, orgNames]);
+  const chooseViewAs = (org) => {
+    setViewAs(org);
+    viewAsStore.set(org);
+  };
 
   const choose = (id) => {
     setSelected(id);
@@ -189,10 +221,6 @@ function Reporting() {
   useEffect(() => {
     if (lists && selected !== QUICK && !current) setSelected(QUICK);
   }, [lists, selected, current]);
-
-  useEffect(() => {
-    setTabContext({ viewAs });
-  }, [viewAs]);
 
   const onDetail = (key) => {
     setDetailKey(key);
@@ -257,7 +285,7 @@ function Reporting() {
           {context.isAuthor && (
             <label>
               View as organization
-              <select value={viewAs} onChange={(e) => setViewAs(e.target.value)}>
+              <select value={viewAs} onChange={(e) => chooseViewAs(e.target.value)}>
                 <option value="">My own access</option>
                 {(orgNames ?? []).map((o) => (
                   <option key={o} value={o}>
@@ -409,39 +437,14 @@ function Launcher() {
 }
 
 /** One ticket in the read-only view, opened from the Linked Requests panel as a fullscreen modal. */
-function TicketOnly({ ticketKey, viewAs = '', inTab = false }) {
+function TicketOnly({ ticketKey }) {
   const [key, setKey] = useState(ticketKey);
-  // Linked tickets open in tabs of their own, so there is nothing to go back to: the button closes the view.
+  // Back returns from a linked ticket to the one that was opened, and from there closes the modal.
   const back = () => (key !== ticketKey ? setKey(ticketKey) : view.close().catch(() => {}));
-  useEffect(() => {
-    setTabContext({ viewAs });
-  }, [viewAs]);
-  // In a tab of its own the view has no close button: closing would only show the portal page underneath,
-  // and the app can't close the browser tab. The reader closes the tab.
-  return <DetailView ticketKey={key} viewAs={viewAs} onClose={inTab ? undefined : back} onDetail={setKey} closeLabel="✕ Close" />;
+  return <DetailView ticketKey={key} viewAs="" onClose={back} onDetail={setKey} />;
 }
 
 const PANEL_MODULE_KEY = 'linked-requests-panel';
-const TAB_OPENER_MODULE_KEY = 'ticket-tab-opener';
-
-/**
- * The app's footer on the portal's start pages. It shows nothing; when the page was opened by "Open in new
- * tab" (api.js, openInNewTab), it opens that ticket's read-only view in full screen.
- */
-function TabOpener() {
-  useEffect(() => {
-    const handoff = takeHandoff();
-    if (!handoff) return;
-    try {
-      new Modal({ resource: 'dashboard-ui', size: 'fullscreen', title: handoff.key, context: { ticket: handoff.key, viewAs: handoff.viewAs, tab: true } })
-        .open()
-        .catch(() => {});
-    } catch {
-      // the ticket simply doesn't open
-    }
-  }, []);
-  return null;
-}
 
 function App() {
   const [ctx, setCtx] = useState(null);
@@ -452,9 +455,8 @@ function App() {
   if (!ctx) return null;
   // A modal keeps the module of whatever opened it, so what the modal was opened for is checked first.
   const ext = ctx.extension ?? {};
-  if (ext.modal?.ticket) return <TicketOnly ticketKey={String(ext.modal.ticket)} viewAs={String(ext.modal.viewAs ?? '')} inTab={Boolean(ext.modal.tab)} />;
+  if (ext.modal?.ticket) return <TicketOnly ticketKey={String(ext.modal.ticket)} />;
   if (ext.modal?.fullscreen) return <Reporting />;
-  if (ctx.moduleKey === TAB_OPENER_MODULE_KEY || String(ext.type ?? '').endsWith('portalFooter')) return <TabOpener />;
   if (ctx.moduleKey === PANEL_MODULE_KEY || String(ext.type ?? '').endsWith('portalRequestDetailPanel')) {
     return <LinkedRequestsPanel requestKey={ext.request?.key} />;
   }
