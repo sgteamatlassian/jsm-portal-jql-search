@@ -178,7 +178,7 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = 
   }, [ticketKey, viewAs]);
 
   useEffect(() => {
-    const onKey = (e) => e.key === 'Escape' && (opened ? closeOpened() : onClose());
+    const onKey = (e) => e.key === 'Escape' && (opened ? closeOpened() : onClose?.());
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, opened]);
@@ -229,9 +229,11 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = 
     <div className="detail" role="region" aria-label={`Ticket ${ticketKey}`}>
       <div className="sheet">
         <div className="sheet-head">
-          <button className="subtle" onClick={onClose}>
-            {closeLabel}
-          </button>
+          {onClose && (
+            <button className="subtle" onClick={onClose}>
+              {closeLabel}
+            </button>
+          )}
           <span className="crumb">
             {data?.project && <span>{data.project}</span>}
             {data?.project && <span className="crumb-sep">/</span>}
