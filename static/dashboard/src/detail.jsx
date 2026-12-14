@@ -107,7 +107,7 @@ function Blocks({ blocks, load, onOpen }) {
  * Read-only ticket view inside the app, for tickets without a portal page (mapped projects).
  * The resolver re-checks visibility and returns only approved fields and the comments customers may read.
  */
-export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
+export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = '← Back' }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [opened, setOpened] = useState(null); // { name, loading, progress } | { name, error } | { name, url, image }
@@ -230,7 +230,7 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
       <div className="sheet">
         <div className="sheet-head">
           <button className="subtle" onClick={onClose}>
-            ← Back
+            {closeLabel}
           </button>
           <span className="crumb">
             {data?.project && <span>{data.project}</span>}
@@ -238,12 +238,6 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
             {icon && <img className="type" src={icon} alt={data.type.name} title={data.type.name} />}
             <span>{ticketKey}</span>
           </span>
-          {data?.portal && (
-            // A new tab, so this view and the results behind it stay open.
-            <a className="open-portal" href={data.portal} onClick={(e) => (e.preventDefault(), router.open(data.portal))} title="Open this request in the portal (new tab) to comment or act on it">
-              Open in portal ↗
-            </a>
-          )}
         </div>
         {!data && !error && <p>Loading…</p>}
         {error && <div className="msg error">{error}</div>}
@@ -398,6 +392,12 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail }) {
                 {dates.updated && <span title={dateTime(dates.updated)}>Updated {relativeTime(dates.updated)}</span>}
                 {dates.resolved && <span title={dateTime(dates.resolved)}>Resolved {relativeTime(dates.resolved)}</span>}
               </p>
+              {data.portal && (
+                // A new tab, so this view and the results behind it stay open.
+                <a className="open-portal" href={data.portal} onClick={(e) => (e.preventDefault(), router.open(data.portal))} title="Open this request in the portal (new tab) to comment or act on it">
+                  Open in portal ↗
+                </a>
+              )}
             </aside>
           </div>
         )}

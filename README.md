@@ -162,9 +162,13 @@ managed in Jira, not in the app. An organization switches over as soon as the us
 - At most one dedicated user per organization; at most 200 projects per user are used.
 - Author organizations (e.g. SG) can't get a dedicated user. With view-as, the viewed organization's dedicated
   user applies.
-- Every ticket opens in the app's **read-only ticket view**, so opening one never leaves Reporting and "Back"
-  returns to the results as they were. Tickets of the searchable service projects also show "Open in portal"
-  there, which opens the request in the portal in a new tab (to comment or act on it). The view shows the
+- Every ticket opens in the app's **read-only ticket view** in a **new browser tab**, so Reporting stays open
+  with the results as they were. The view has no address of its own: a click leaves the key in the browser's
+  storage (for at most a minute) and opens the portal's start page in a new tab (with `?ticket=KEY` in the
+  address, for the reader only), where the app's footer module
+  (`ticket-tab-opener`, it shows nothing but takes up a strip at the bottom of the portal's start pages) picks
+  the key up and opens the view in full screen. Tickets of the searchable service projects also show "Open in
+  portal" there, which opens the request in the portal in another tab (to comment or act on it). The view shows the
   ticket's content (approved fields, description, visible links and the **comments customers may read**:
   no visibility restriction and, on service project tickets, not internal; the newest 50). Comments of
   tickets found through the dedicated user are read as that user.

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { buildXlsx, EXPORT_MAX_ROWS, exportCell, exportWidth } from '../../../src/lib/xlsx.js';
-import { call, initials, nameColour, openUrl, shortDateTime } from './api';
+import { call, initials, nameColour, openUrl, shortDateTime, openInNewTab } from './api';
 
 /** A key (or summary) that opens the portal request, or the app's read-only view for other projects. */
 export function TicketLink({ target, children, className = '', onDetail }) {
@@ -14,7 +14,14 @@ export function TicketLink({ target, children, className = '', onDetail }) {
   }
   if (target.detail) {
     return (
-      <a className={className} href="#" onClick={(e) => (e.preventDefault(), onDetail(target.key))}>
+      // Every ticket opens in a new browser tab (api.js, openInNewTab), so the results stay as they are.
+      <a
+        className={className}
+        href="#"
+        title="Opens in a new tab"
+        onClick={(e) => (e.preventDefault(), openInNewTab(target.key))}
+        onAuxClick={(e) => e.button === 1 && (e.preventDefault(), openInNewTab(target.key))}
+      >
         {children}
       </a>
     );

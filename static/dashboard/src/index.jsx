@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Modal, view } from '@forge/bridge';
-import { call, typeLabel } from './api';
+import { call, setTabContext, takeHandoff, typeLabel } from './api';
 import { Chart } from './charts';
 import { DetailView } from './detail';
 import { ColumnsEditor, DashboardEditor, DEFAULT_COLUMNS } from './editor';
@@ -189,6 +189,10 @@ function Reporting() {
   useEffect(() => {
     if (lists && selected !== QUICK && !current) setSelected(QUICK);
   }, [lists, selected, current]);
+
+  useEffect(() => {
+    setTabContext({ viewAs });
+  }, [viewAs]);
 
   const onDetail = (key) => {
     setDetailKey(key);
@@ -405,14 +409,37 @@ function Launcher() {
 }
 
 /** One ticket in the read-only view, opened from the Linked Requests panel as a fullscreen modal. */
-function TicketOnly({ ticketKey }) {
+function TicketOnly({ ticketKey, viewAs = '' }) {
   const [key, setKey] = useState(ticketKey);
-  // Back returns from a linked ticket to the one that was opened, and from there closes the modal.
+  // Linked tickets open in tabs of their own, so there is nothing to go back to: the button closes the view.
   const back = () => (key !== ticketKey ? setKey(ticketKey) : view.close().catch(() => {}));
-  return <DetailView ticketKey={key} viewAs="" onClose={back} onDetail={setKey} />;
+  useEffect(() => {
+    setTabContext({ viewAs });
+  }, [viewAs]);
+  return <DetailView ticketKey={key} viewAs={viewAs} onClose={back} onDetail={setKey} closeLabel="✕ Close" />;
 }
 
 const PANEL_MODULE_KEY = 'linked-requests-panel';
+const TAB_OPENER_MODULE_KEY = 'ticket-tab-opener';
+
+/**
+ * The app's footer on the portal's start pages. It shows nothing; when the page was opened by "Open in new
+ * tab" (api.js, openInNewTab), it opens that ticket's read-only view in full screen.
+ */
+function TabOpener() {
+  useEffect(() => {
+    const handoff = takeHandoff();
+    if (!handoff) return;
+    try {
+      new Modal({ resource: 'dashboard-ui', size: 'fullscreen', title: handoff.key, context: { ticket: handoff.key, viewAs: handoff.viewAs } })
+        .open()
+        .catch(() => {});
+    } catch {
+      // the ticket simply doesn't open
+    }
+  }, []);
+  return null;
+}
 
 function App() {
   const [ctx, setCtx] = useState(null);
@@ -423,8 +450,9 @@ function App() {
   if (!ctx) return null;
   // A modal keeps the module of whatever opened it, so what the modal was opened for is checked first.
   const ext = ctx.extension ?? {};
-  if (ext.modal?.ticket) return <TicketOnly ticketKey={String(ext.modal.ticket)} />;
+  if (ext.modal?.ticket) return <TicketOnly ticketKey={String(ext.modal.ticket)} viewAs={String(ext.modal.viewAs ?? '')} />;
   if (ext.modal?.fullscreen) return <Reporting />;
+  if (ctx.moduleKey === TAB_OPENER_MODULE_KEY || String(ext.type ?? '').endsWith('portalFooter')) return <TabOpener />;
   if (ctx.moduleKey === PANEL_MODULE_KEY || String(ext.type ?? '').endsWith('portalRequestDetailPanel')) {
     return <LinkedRequestsPanel requestKey={ext.request?.key} />;
   }
