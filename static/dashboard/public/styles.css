@@ -76,7 +76,7 @@ td.key { z-index: 1; box-shadow: 1px 0 0 var(--border); }
 .gadget.full { grid-column: 1 / -1; }
 .gadget.half { grid-column: span 2; }
 @media (max-width: 1100px) { .gadget.half { grid-column: span 3; } }
-.gadget-head h2 { padding-right: 190px; }
+.gadget-head h2 { padding-right: 280px; }
 .gadget-tools { position: absolute; top: 6px; right: 8px; display: flex; gap: 2px; }
 button.icon { padding: 0 6px; }
 .gadget-foot .pager { display: flex; gap: 4px; }
@@ -259,7 +259,9 @@ html, body, #root { width: 100%; box-sizing: border-box; }
 .jql-suggestions li.active, .jql-suggestions li:hover { background: #deebff; }
 
 /* Filter results as a grid like Jira's work list: lines between columns, tinted header, one line per row. */
-.scroll table { font-size: 13px; }
+/* Separate borders: with collapsed ones the fixed Key column leaves its lines behind when the table
+   scrolls sideways, and the scrolled content shows through beside it. */
+.scroll table { font-size: 13px; border-collapse: separate; border-spacing: 0; }
 .scroll th, .scroll td { border-right: 1px solid var(--border); padding: 8px 10px; vertical-align: middle; }
 .scroll th:last-child, .scroll td:last-child { border-right: 0; }
 .scroll th { background: var(--sunken); border-top: 1px solid var(--border); font-size: 12px; }
@@ -328,3 +330,37 @@ button.subtle:hover { background: var(--hover); }
 .pager-count { color: var(--text); font-size: 13px; white-space: nowrap; }
 .gadget-foot .refreshed { text-align: right; white-space: nowrap; }
 @media (max-width: 720px) { .gadget-foot { grid-template-columns: 1fr; justify-items: center; gap: 2px; } .gadget-foot .refreshed { text-align: center; } }
+
+/* Export menu in a table's header */
+.export { position: relative; }
+.export-menu { position: absolute; top: 100%; right: 0; z-index: 5; display: flex; flex-direction: column; min-width: 170px; padding: 4px 0; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 4px 12px rgba(9, 30, 66, 0.2); }
+.export-menu button { background: transparent; text-align: left; border-radius: 0; white-space: nowrap; }
+.export-menu button:hover { background: var(--hover); }
+
+/* Print view (PDF export): the table without scrolling, shown over the app. While it is open the app is
+   hidden, so the printout holds only this view. */
+body.printing #root { display: none; }
+.print-view { padding: 12px 16px 24px; background: var(--surface); color: var(--text); }
+.print-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.print-view h1 { font-size: 18px; margin: 0 0 6px; }
+.print-line { margin: 0; font-size: 12px; color: var(--subtle); overflow-wrap: anywhere; }
+.scroll.print-table { overflow: visible; max-height: none; margin-top: 12px; width: max-content; max-width: none; }
+.print-table table { width: max-content; min-width: 0; zoom: var(--fit-screen, 1); border: 1px solid var(--border); }
+.print-table th { position: static; border-top: 0; }
+.print-table td.key { position: static; }
+/* Same widths as on screen, but nothing is cut: the summary and list cells wrap at word boundaries. */
+.print-table td.summary { width: 380px; min-width: 380px; max-width: 380px; white-space: normal; overflow: visible; }
+.print-table td.wrap { max-width: 240px; white-space: normal; overflow: visible; }
+.print-table td .tag { margin-bottom: 2px; }
+.print-table tr:last-child td { border-bottom: 0; }
+@page { size: A4 landscape; margin: 10mm; }
+@media print {
+  .no-print { display: none !important; }
+  html, body { background: #fff; }
+  .print-view { padding: 0; }
+  .print-view, .print-view * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .print-table table { zoom: var(--fit-print, 1); }
+  .print-table thead { display: table-header-group; }
+  .print-table tr { break-inside: avoid; }
+  .scroll.print-table { border-radius: 0; }
+}

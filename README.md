@@ -180,6 +180,16 @@ managed in Jira, not in the app. An organization switches over as soon as the us
   (`src/lib/jql-highlight.js`; display only, the query is not changed). The table shows 50 tickets per page,
   uses the height of the window, and keeps every row one line high (longer values are cut and shown on hover).
   Values of asset fields are shown as tags, one per asset, in the table and the ticket view.
+- **Export**: "Export" in the header of every results table offers Excel and PDF. Both hold all tickets matching
+  the query (not only the page on screen) with the table's columns in the same order, up to 1,000 tickets; a
+  longer result is cut and says so. The tickets are loaded page by page through the same call as the table, so
+  an export never holds more than the reader sees (also with "View as organization").
+  - Excel: a real `.xlsx` file written in the browser (`src/lib/xlsx.js`, no library): header row fixed and
+    filterable, column widths, coloured status cells, dates as real dates, and a second sheet "About" with the
+    query, the time of the export and the ticket count.
+  - PDF: a print view of the table with the same cells as on screen (status labels, initials, tags, icons),
+    which opens the browser's print dialog; "Save as PDF" there gives the file (A4 landscape, header row
+    repeated on every page). Long values wrap instead of being cut.
 - The **work type** is shown by name: as the table column "Work type" (icon and name), as a field to group
   charts by, and as the first field in the ticket view's "Details".
 - Not covered by the rules: Browse permission granted only through "Reporter"/"Assignee", or security levels

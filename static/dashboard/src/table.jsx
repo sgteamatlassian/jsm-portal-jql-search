@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { buildXlsx, EXPORT_MAX_ROWS, exportCell, exportWidth } from '../../../src/lib/xlsx.js';
 import { call, initials, nameColour, openUrl, shortDateTime } from './api';
 
 /** A key (or summary) that opens the portal request, or the app's read-only view for other projects. */
@@ -171,6 +173,83 @@ function Cell({ col, row, icons, onDetail }) {
   }
 }
 
+/** Saves bytes as a file through a temporary link (the app's frame allows downloads). */
+function saveFile(bytes, name, type) {
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+/**
+ * The table as a page to print or save as PDF: the same cells as on screen, without scrolling, on top of the
+ * app. Printing shows only this view (styles.css, body.printing).
+ */
+function PrintView({ title, lines, columns, rows, icons, onClose }) {
+  const boxRef = useRef(null);
+  useEffect(() => {
+    document.body.classList.add('printing');
+    // The table keeps the widths it has on screen and is shrunk as a whole to fit: to the window here, and
+    // to the printable width of A4 landscape (277mm, about 1040px) on paper.
+    const box = boxRef.current;
+    const natural = box?.querySelector('table')?.offsetWidth || 1;
+    const fit = () => box.style.setProperty('--fit-screen', String(Math.min(1, (box.parentElement.clientWidth - 34) / natural)));
+    if (box) {
+      box.style.setProperty('--fit-print', String(Math.min(1, 1040 / natural)));
+      fit();
+      window.addEventListener('resize', fit);
+    }
+    const t = setTimeout(() => window.print(), 500); // after the table is laid out
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('resize', fit);
+      document.body.classList.remove('printing');
+    };
+  }, []);
+  return createPortal(
+    <div className="print-view">
+      <div className="print-bar no-print">
+        <button className="primary" onClick={() => window.print()}>
+          Print or save as PDF
+        </button>
+        <button onClick={onClose}>Close</button>
+        <span className="hint">Choose “Save as PDF” as the printer to get a file. Landscape fits best.</span>
+      </div>
+      <h1>{title}</h1>
+      {lines.map((l) => (
+        <p className="print-line" key={l}>
+          {l}
+        </p>
+      ))}
+      <div className="scroll print-table" ref={boxRef}>
+        <table>
+          <thead>
+            <tr>
+              {columns.map((c) => (
+                <th key={c.id}>{c.label}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key}>
+                {columns.map((c) => (
+                  <Cell key={c.id} col={c.id} row={r} icons={icons} onDetail={() => {}} />
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 /**
  * "Filter results" gadget. Sorting and paging run on the server (validated ORDER BY, Jira page tokens),
  * so the order is correct across all matching tickets, not just one page.
@@ -184,6 +263,9 @@ export function TableGadget({ gadget, viewAs, onDetail, reloadKey }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [, tick] = useState(0);
+  const [exportMenu, setExportMenu] = useState(false);
+  const [exporting, setExporting] = useState(null); // progress text while an export loads
+  const [printData, setPrintData] = useState(null);
   const scrollRef = useRef(null);
   const nudge = (dx) => scrollRef.current?.scrollBy({ left: dx, behavior: 'smooth' });
 
@@ -218,6 +300,62 @@ export function TableGadget({ gadget, viewAs, onDetail, reloadKey }) {
     return () => clearInterval(t);
   }, []);
 
+  /**
+   * All matching tickets for an export, loaded page by page through the same call as the table (so the same
+   * visibility rules apply), up to EXPORT_MAX_ROWS.
+   */
+  const collect = async () => {
+    const all = [];
+    let icons = {};
+    let cols = [];
+    let count = null;
+    let token;
+    let more = true;
+    while (more && all.length < EXPORT_MAX_ROWS) {
+      setExporting(`Loading ${all.length}${count ? ` of ${Math.min(count, EXPORT_MAX_ROWS).toLocaleString()}` : ''}…`);
+      const res = await call('tableData', { jql: gadget.jql, columns: gadget.columns, sort, pageSize: 50, pageToken: token, viewAs: viewAs || undefined });
+      if (res.error) throw new Error(res.error);
+      cols = res.columns ?? cols;
+      icons = { ...icons, ...(res.icons ?? {}) };
+      if (count === null) count = res.total ?? null;
+      all.push(...(res.rows ?? []));
+      token = res.nextPageToken;
+      more = Boolean(token);
+    }
+    const rowsOut = all.slice(0, EXPORT_MAX_ROWS);
+    const cut = more || all.length > EXPORT_MAX_ROWS;
+    const now = new Date();
+    const lines = [
+      `Query: ${gadget.jql || 'All tickets I can see'}`,
+      ...(viewAs ? [`Viewed as organization: ${viewAs}`] : []),
+      `Exported: ${now.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}`,
+      `Tickets: ${rowsOut.length.toLocaleString()}${cut ? ` (the first ${EXPORT_MAX_ROWS.toLocaleString()}${count ? ` of about ${count.toLocaleString()}` : ''}; narrow the query to export the rest)` : ''}`,
+    ];
+    return { columns: cols, rows: rowsOut, icons, lines, stamp: now.toISOString().slice(0, 10) };
+  };
+
+  const runExport = async (kind) => {
+    setExportMenu(false);
+    setError(null);
+    try {
+      const out = await collect();
+      if (kind === 'pdf') {
+        setPrintData(out);
+      } else {
+        const cells = out.rows.map((r) => out.columns.map((c) => (c.id === 'key' ? r.key : exportCell(c.id, r.cells[c.id]))));
+        const bytes = buildXlsx({
+          columns: out.columns.map((c, i) => ({ label: c.label, width: exportWidth(c.id, c.label, cells.map((row) => row[i])) })),
+          rows: cells,
+          about: [gadget.title || 'Filter results', ...out.lines],
+        });
+        saveFile(bytes, `tickets-${out.stamp}.xlsx`, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      }
+    } catch (e) {
+      setError(`The export failed: ${e.message}`);
+    }
+    setExporting(null);
+  };
+
   const toggleSort = (col) => {
     const next = sort?.column === col ? { column: col, dir: sort.dir === 'asc' ? 'desc' : 'asc' } : { column: col, dir: 'asc' };
     setSort(next);
@@ -232,6 +370,21 @@ export function TableGadget({ gadget, viewAs, onDetail, reloadKey }) {
   return (
     <>
       <div className="gadget-tools">
+        <span className="export">
+          <button className="subtle" onClick={() => setExportMenu(!exportMenu)} disabled={Boolean(exporting) || !rows.length} aria-expanded={exportMenu} title="Export all matching tickets">
+            {exporting || 'Export ▾'}
+          </button>
+          {exportMenu && (
+            <span className="export-menu" role="menu">
+              <button role="menuitem" onClick={() => runExport('xlsx')}>
+                Excel (.xlsx)
+              </button>
+              <button role="menuitem" onClick={() => runExport('pdf')}>
+                PDF (print view)
+              </button>
+            </span>
+          )}
+        </span>
         <button className="subtle icon" onClick={() => nudge(-400)} title="Scroll left" aria-label="Scroll left">
           ◀
         </button>
@@ -298,6 +451,9 @@ export function TableGadget({ gadget, viewAs, onDetail, reloadKey }) {
           </span>
           <span className="refreshed">↻ Last refreshed {minutes ? `${minutes} minute${minutes === 1 ? '' : 's'} ago` : 'just now'}</span>
         </div>
+      )}
+      {printData && (
+        <PrintView title={gadget.title || 'Filter results'} lines={printData.lines} columns={printData.columns} rows={printData.rows} icons={printData.icons} onClose={() => setPrintData(null)} />
       )}
     </>
   );
