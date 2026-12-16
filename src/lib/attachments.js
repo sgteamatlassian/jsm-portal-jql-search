@@ -206,6 +206,8 @@ export function commentViews(comments, visible, budget, max) {
     const blocks = adfToBlocks(c.body, c.renderedBody, visible, budget);
     if (!blocks.length) continue; // empty comments don't count
     out.push({
+      // Identifies the comment in the list: several comments can share author and time (imported ones do).
+      id: String(c.id ?? out.length),
       author: c.author?.displayName ?? 'Unknown',
       created: c.created ?? null,
       text: blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n'),

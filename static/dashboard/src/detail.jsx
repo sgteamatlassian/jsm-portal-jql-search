@@ -395,7 +395,9 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = 
                 </div>
                 {comments.length === 0 && <p className="hint">No comments.</p>}
                 {shownComments.map((c) => (
-                  <div className="comment" key={`${c.created}-${c.author}`}>
+                  // The comment's own id: comments with the same author and time (imported ones) would otherwise
+                  // share a key and show up twice when the order is changed.
+                  <div className="comment" key={c.id}>
                     <span className={`avatar a${colourOf(c.author)}`} aria-hidden="true">
                       {initials(c.author)}
                     </span>
