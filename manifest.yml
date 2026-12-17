@@ -64,7 +64,7 @@ modules:
 
   jira:adminPage:
     - key: jql-portal-admin
-      title: Portal JQL search
+      title: JSM Portal JQL Search
       icon: resource:dashboard-ui;icon.svg
       resource: admin-ui
       render: native

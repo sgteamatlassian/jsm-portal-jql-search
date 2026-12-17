@@ -45,7 +45,7 @@ the small modal shows an error and an "Open Reporting" button. Tables scroll sid
 
 | Location | Module |
 |---|---|
-| Jira settings → Apps → "Portal JQL search" | `jira:adminPage` (searchable projects, organization mappings, linked requests panel, approved fields, preset filters, shared dashboards) |
+| Jira settings → Apps → "JSM Portal JQL Search" | `jira:adminPage` (searchable projects, organization mappings, linked requests panel, approved fields, preset filters, shared dashboards) |
 
 On the admin page, "Searchable service projects", "Author organizations" and the main Save are always visible. The
 other seven sections (Organization → dedicated user, Access log, Linked requests panel, Shared dashboards, Published
