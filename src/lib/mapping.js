@@ -9,6 +9,7 @@
 // (browseGrant), so projects open to every licensed user stay out. Those become extra scope rules ("grants") on top of the classic rule, so
 // one search (run as the app) covers both. Every ticket found through a grant is then checked against Jira
 // as the dedicated user before it is shown (src/index.js verifyAsReadUser).
+import { AUTH_OAUTH, AUTH_TOKEN, authOf, normaliseClientId } from './credentials.js';
 import { matchingLevelNames } from './jql.js';
 
 export const MAX_MAPPINGS = 300;
@@ -22,9 +23,12 @@ export class MappingInputError extends Error {}
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
- * Validate org mappings from the admin page: [{ id?, org, email, token? }].
- * `existing` are the stored mappings (to know which already have a token).
- * Returns [{ id, org, email, token }] where token is a new token or null (= keep the stored one).
+ * Validate org mappings from the admin page. Each one signs in one of two ways (lib/credentials.js):
+ *   { id?, org, auth: 'oauth', clientId, secret? }   service account, client id + client secret
+ *   { id?, org, auth: 'token', email, token? }       user, email + API token (auth may be left out)
+ * `existing` are the stored mappings (to know which already have a secret or token).
+ * Returns [{ id, org, auth, email, clientId, credential }]: email or clientId is null for the other auth;
+ * credential is the new secret or token, or null (= keep the stored one).
  */
 export function normaliseOrgMappings(mappings, { knownOrgNames, existing = [], authorOrgs = [] }) {
   if (mappings === undefined || mappings === null) return [];
@@ -41,17 +45,31 @@ export function normaliseOrgMappings(mappings, { knownOrgNames, existing = [], a
     }
     if (seenOrgs.has(m.org)) throw new MappingInputError(`${where}: "${m.org}" already has a dedicated user.`);
     seenOrgs.add(m.org);
+    if (m.auth !== undefined && m.auth !== AUTH_OAUTH && m.auth !== AUTH_TOKEN) throw new MappingInputError(`${where}: invalid sign-in type.`);
+    const auth = m.auth === AUTH_OAUTH ? AUTH_OAUTH : AUTH_TOKEN;
+    const id = typeof m.id === 'string' && stored.has(m.id) ? m.id : null;
+    const prev = id ? stored.get(id) : null;
+    const raw = auth === AUTH_OAUTH ? m.secret : m.token;
+    const credential = typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+    if (credential && (credential.length > MAX_TOKEN || /\s/.test(credential))) {
+      throw new MappingInputError(`${where} (${m.org}): the ${auth === AUTH_OAUTH ? 'client secret' : 'API token'} is not valid.`);
+    }
+    if (auth === AUTH_OAUTH) {
+      const clientId = normaliseClientId(m.clientId);
+      if (!clientId) throw new MappingInputError(`${where} (${m.org}): enter the service account's client ID.`);
+      // A changed client id or sign-in type needs a new secret: the stored one belongs to something else.
+      const keeps = prev && authOf(prev) === AUTH_OAUTH && prev.clientId === clientId;
+      if (!credential && !keeps) throw new MappingInputError(`${where} (${m.org}): enter the service account's client secret.`);
+      return { id, org: m.org, auth, email: null, clientId, credential };
+    }
     const email = String(m.email ?? '').trim().toLowerCase();
     if (!EMAIL.test(email) || email.length > MAX_EMAIL) {
       throw new MappingInputError(`${where} (${m.org}): enter the dedicated user's email address.`);
     }
-    const id = typeof m.id === 'string' && stored.has(m.id) ? m.id : null;
-    const token = typeof m.token === 'string' && m.token.trim() ? m.token.trim() : null;
-    if (token && token.length > MAX_TOKEN) throw new MappingInputError(`${where} (${m.org}): the API token is too long.`);
-    // A changed email needs a new token: the stored one belongs to the old account.
-    const keepsToken = id && stored.get(id).email === email;
-    if (!token && !keepsToken) throw new MappingInputError(`${where} (${m.org}): enter the dedicated user's API token.`);
-    return { id, org: m.org, email, token };
+    // A changed email or sign-in type needs a new token: the stored one belongs to something else.
+    const keeps = prev && authOf(prev) === AUTH_TOKEN && prev.email === email;
+    if (!credential && !keeps) throw new MappingInputError(`${where} (${m.org}): enter the dedicated user's API token.`);
+    return { id, org: m.org, auth, email, clientId: null, credential };
   });
 }
 

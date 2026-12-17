@@ -94,9 +94,14 @@ permissions:
   external:
     fetch:
       backend:
-        # Calls signed in as an organization's dedicated Jira user (Basic auth with its API token) to read
-        # which projects and security levels that user can see. Only this site is called (from /serverInfo).
+        # Calls signed in as an organization's dedicated user, to read which projects and security levels it can
+        # see (src/read-user.js). User + classic API token: this site (from /serverInfo). User + scoped API token,
+        # or service account (OAuth 2.0 client credentials): this site on the API gateway,
+        # api.atlassian.com/ex/jira/<this site's cloud id>. auth.atlassian.com exchanges a service account's
+        # client ID + secret for an access token. No other site is called.
         - address: '*.atlassian.net'
+        - address: 'api.atlassian.com'
+        - address: 'auth.atlassian.com'
 
 app:
   id: ari:cloud:ecosystem::app/78306e79-6b92-46fa-87f5-5894cbf658d5

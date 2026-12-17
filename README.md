@@ -128,11 +128,25 @@ user may see in Jira, its normal **Browse projects** permission (project roles o
 (service projects + level named like the organization), whether or not they have a Jira license. Permissions are
 managed in Jira, not in the app. An organization switches over as soon as the user is saved.
 
-- The admin enters the user's **email and API token** (created while logged in as that user). Saving checks the
-  token against Jira (`/rest/api/3/myself`, and the email must match) before anything is stored. The token goes to
-  Forge **secret storage** (`kvs.setSecret`, key `mapping-token:<id>`). It isn't in the config, it isn't logged, and
-  it's never sent back to the browser. Removing a mapping deletes its token.
-- **Jira setup per dedicated user:** a Jira Software license and Browse on the software projects it should show
+- **Two ways to sign in**, chosen per organization (`src/read-user.js`, `src/lib/credentials.js`):
+  - **Service account (client ID + secret).** An Atlassian service account
+    (admin.atlassian.com → Directory → Service accounts) with an **OAuth 2.0 credential** that has the scopes
+    `read:jira-work` and `read:jira-user`. The app exchanges the ID and secret for an access token
+    (`POST https://auth.atlassian.com/oauth/token`, `grant_type=client_credentials`, valid for 60 minutes; renewed
+    2 minutes before it runs out or when Jira rejects it) and calls Jira with `Authorization: Bearer …` on the API
+    gateway, `https://api.atlassian.com/ex/jira/<cloudId>`. Service accounts use no Jira seat (5 per organization
+    free, more with Atlassian Guard).
+  - **User (email + API token).** Created while logged in as that user. A **classic** token signs in on the site
+    itself; a **scoped** token (same two scopes; also what a service account's API token is) only works on the API
+    gateway. Saving tries the site first, then the gateway (only the gateway for `@serviceaccount.atlassian.com`
+    addresses), and stores which one worked (`via`). Mappings from before this change are API tokens on the site.
+- Saving checks every new secret or token first (`/rest/api/3/myself`; for API tokens the email must match;
+  for OAuth the credential must have both scopes if its scope list names classic scopes) before anything is
+  stored. Secrets go to Forge **secret storage** (`kvs.setSecret`): the client secret under `mapping-secret:<id>`,
+  its current access token under `mapping-access:<id>`, an API token under `mapping-token:<id>`. They aren't in
+  the config, aren't logged and are never sent back to the browser. Removing a mapping or switching its sign-in
+  type deletes the old secret.
+- **Jira setup per dedicated user:** access to Jira Software (a service account uses no seat) and Browse on the software projects it should show
   (e.g. the PR project), with the security levels customers may see. It needs **no access to the service
   projects**: customers reach their own requests through the portal and the classic rule. It must not be a member
   of another organization's level or of internal levels (e.g. "SG-internal").
@@ -142,8 +156,8 @@ managed in Jira, not in the app. An organization switches over as soon as the us
   member. Access through a group, "any licensed user" (e.g. team-managed projects with open access) or a public
   grant does not count, so such projects stay out. The app reads the permission scheme and the role members as
   the app; a project whose permissions can't be read is left out.
-- **One search for both parts** (`getScope` in `src/index.js`, `buildScopeRules` in `src/lib/mapping.js`). Using the
-  token, the app reads **as that user** which projects it can browse (`/rest/api/3/project/search?action=browse`)
+- **One search for both parts** (`getScope` in `src/index.js`, `buildScopeRules` in `src/lib/mapping.js`). Signed in
+  as the dedicated user, the app reads **as that user** which projects it can browse (`/rest/api/3/project/search?action=browse`)
   and which security levels it can see in each (`/rest/api/3/project/{key}/securitylevel`). In each project the
   organization sees tickets **without** a security level plus tickets with one of those levels. These rules are
   OR-ed with the classic rule and the search runs **as the app**, so paging, sorting and totals cover service
@@ -156,7 +170,7 @@ managed in Jira, not in the app. An organization switches over as soon as the us
 - The projects and levels are cached for **10 minutes** per mapping (`mapping-grants:<id>`), so **new** access for
   the user shows within 10 minutes. Identical calls as the dedicated user are reused for **60 seconds** (in memory,
   per server instance), so access **taken away** applies within a minute. Saving the mappings clears both.
-- **Fails closed, no fallback:** if the token is missing, revoked or rejected, or Jira fails, customers of that
+- **Fails closed, no fallback:** if the secret or token is missing, revoked or rejected, or Jira fails, customers of that
   organization get "Your organization's access to Jira is not working at the moment…" in Reporting and in the
   panel's PR section, and the access log gets an `error` entry. They do not fall back to their own requests only.
 - At most one dedicated user per organization; at most 200 projects per user are used.

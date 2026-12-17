@@ -66,7 +66,18 @@ import {
 } from './lib/publishing.js';
 import { panelSettingsOf } from './lib/panel.js';
 import { registerPanel } from './panel.js';
-import { ReadUserError, requestAsReadUser, requestWithToken as getAsDedicatedUser, siteBaseUrl, tokenKey } from './read-user.js';
+import {
+  credentialsOf,
+  fetchWithCredentials,
+  forgetAccessToken,
+  identifyCredential,
+  ReadUserError,
+  requestAsReadUser,
+  requestWithCredentials as getAsDedicatedUser,
+  secretKey,
+  tokenKey,
+} from './read-user.js';
+import { AUTH_OAUTH, authOf, missingScopes, REQUIRED_SCOPES, VIA_GATEWAY, viaOf } from './lib/credentials.js';
 import { audit, readAudit } from './audit.js';
 import { MODE, READ_USER_FAILED_MESSAGE, resolveAccess } from './lib/access.js';
 import { MAX_COMMENTS } from './lib/panel.js';
@@ -427,7 +438,7 @@ async function readUserFailed(scope, e) {
  */
 async function asReadUser(scope, path, options) {
   const { mapping } = scope;
-  const key = JSON.stringify([mapping.id, mapping.email, options?.method ?? 'GET', path, options?.body ?? null]);
+  const key = JSON.stringify([mapping.id, signInOf(mapping), options?.method ?? 'GET', path, options?.body ?? null]);
   const hit = readCache.get(key);
   if (hit && hit.expires > Date.now()) return hit.value;
   let value;
@@ -1710,13 +1721,7 @@ async function fetchBytes(entry, path, { maxBytes = PIECE_BYTES, range = null } 
   if (entry.asReadUser) {
     const { mapping } = entry.scope;
     try {
-      const token = await kvs.getSecret(tokenKey(mapping.id));
-      if (!token) throw new ReadUserError('missing-token', `No API token stored for the dedicated user of ${mapping.org}`);
-      res = await api.fetch(`${await siteBaseUrl()}${path}`, {
-        headers: { Accept: '*/*', Authorization: `Basic ${Buffer.from(`${mapping.email}:${token}`).toString('base64')}`, ...extra },
-        redirect: 'error',
-      });
-      if (res.status === 401) throw new ReadUserError('auth', `Dedicated user ${mapping.email}: HTTP 401 on ${path.split('?')[0]}`, 401);
+      res = await fetchWithCredentials(await credentialsOf(mapping), path, { headers: { Accept: '*/*', ...extra } });
     } catch (e) {
       if (e instanceof ReadUserError) throw await readUserFailed(entry.scope, e);
       throw e;
@@ -2043,8 +2048,18 @@ const GRANT_RULE = 'named-in-browse'; // cached grants from an older rule are no
 const grantKey = (id) => `mapping-grants:${id}`;
 
 /** Mappings in the current format (older project-based mappings are ignored). */
-const dedicatedMappings = (config) => (config.orgMappings ?? []).filter((m) => m?.id && m.org && m.email);
-const publicMapping = (m) => ({ id: m.id, org: m.org, email: m.email, accountId: m.accountId, displayName: m.displayName });
+const dedicatedMappings = (config) =>
+  (config.orgMappings ?? []).filter((m) => m?.id && m.org && (authOf(m) === AUTH_OAUTH ? m.clientId : m.email));
+/** Who a mapping signs in as (client id or email), for cache keys and logs. */
+const signInOf = (m) => (authOf(m) === AUTH_OAUTH ? `oauth:${m.clientId}` : `token:${m.email}:${viaOf(m)}`);
+const publicMapping = (m) => ({
+  id: m.id,
+  org: m.org,
+  auth: authOf(m), // 'oauth' (service account, client id + secret) or 'token' (email + API token)
+  ...(authOf(m) === AUTH_OAUTH ? { clientId: m.clientId } : { email: m.email, via: viaOf(m) }), // via: 'site' (classic) or 'gateway' (scoped)
+  accountId: m.accountId,
+  displayName: m.displayName,
+});
 
 const JSON_ACCEPT = { headers: { Accept: 'application/json' } };
 
@@ -2080,13 +2095,14 @@ async function namedInBrowse(key, accountId) {
 /**
  * What a dedicated user grants: [{ key, levels }] for the projects it can browse AND is named in individually,
  * the browsable projects left out ([{ key, reason }]), and whether the project list was cut off.
+ * `creds`: { email, token, via } (read-user.js credentialsOf).
  */
-async function readUserPermissions(email, token) {
-  const { accountId } = await getAsDedicatedUser(email, token, '/rest/api/3/myself');
+async function readUserPermissions(creds) {
+  const { accountId } = await getAsDedicatedUser(creds, '/rest/api/3/myself');
   const keys = [];
   let truncated = false;
   for (let startAt = 0; ; startAt += 50) {
-    const page = await getAsDedicatedUser(email, token, `/rest/api/3/project/search?action=browse&maxResults=50&startAt=${startAt}&orderBy=key`);
+    const page = await getAsDedicatedUser(creds, `/rest/api/3/project/search?action=browse&maxResults=50&startAt=${startAt}&orderBy=key`);
     keys.push(...page.values.map((p) => p.key));
     if (keys.length >= MAX_GRANT_PROJECTS) {
       truncated = keys.length > MAX_GRANT_PROJECTS || !page.isLast;
@@ -2103,7 +2119,7 @@ async function readUserPermissions(email, token) {
         const grant = await namedInBrowse(key, accountId);
         if (!grant.named) return { key, reason: grant.reason };
         // "Returns all issue security levels for the project that the user has access to."
-        const r = await getAsDedicatedUser(email, token, `/rest/api/3/project/${encodeURIComponent(key)}/securitylevel`);
+        const r = await getAsDedicatedUser(creds, `/rest/api/3/project/${encodeURIComponent(key)}/securitylevel`);
         return { key, levels: (r.levels ?? []).map((l) => l.name) };
       }),
     );
@@ -2120,20 +2136,18 @@ async function getGrantRules(scope) {
   const { mapping } = scope;
   const now = Date.now();
   const hit = await kvs.get(grantKey(mapping.id));
-  if (hit && hit.rule === GRANT_RULE && hit.email === mapping.email && hit.expires > now && Array.isArray(hit.projectLevels)) {
+  if (hit && hit.rule === GRANT_RULE && hit.signIn === signInOf(mapping) && hit.expires > now && Array.isArray(hit.projectLevels)) {
     return grantsFromPermissions(hit.projectLevels);
   }
   let permissions;
   try {
-    const token = await kvs.getSecret(tokenKey(mapping.id));
-    if (!token) throw new ReadUserError('missing-token', `No API token stored for the dedicated user of ${mapping.org}`);
-    permissions = await readUserPermissions(mapping.email, token);
+    permissions = await readUserPermissions(await credentialsOf(mapping));
   } catch (e) {
     if (e instanceof ReadUserError) throw await readUserFailed(scope, e);
     throw e;
   }
   if (permissions.truncated) console.warn(`mapping ${mapping.org}: dedicated user can browse more than ${MAX_GRANT_PROJECTS} projects; cut off`);
-  await kvs.set(grantKey(mapping.id), { rule: GRANT_RULE, email: mapping.email, projectLevels: permissions.projectLevels, expires: now + GRANT_TTL_MS });
+  await kvs.set(grantKey(mapping.id), { rule: GRANT_RULE, signIn: signInOf(mapping), projectLevels: permissions.projectLevels, expires: now + GRANT_TTL_MS });
   return grantsFromPermissions(permissions.projectLevels);
 }
 
@@ -2141,18 +2155,24 @@ async function getGrantRules(scope) {
 async function getGrants(mapping) {
   const checked = new Date().toISOString();
   try {
-    const token = await kvs.getSecret(tokenKey(mapping.id));
-    if (!token) throw new Error(`No API token stored for the dedicated user of ${mapping.org}`);
-    const { projectLevels, excluded, truncated } = await readUserPermissions(mapping.email, token);
+    const { projectLevels, excluded, truncated } = await readUserPermissions(await credentialsOf(mapping));
     return { projectLevels, excluded, truncated, checked };
   } catch (e) {
     console.error(`mapping ${mapping.org}: reading the dedicated user's permissions failed: ${e.message}`);
     return {
       projectLevels: [],
-      error: e.auth ? 'Jira rejected the email or API token.' : 'Reading the permissions failed (see the app log).',
+      error: e.auth ? rejectedMessage(mapping) : 'Reading the permissions failed (see the app log).',
       checked,
     };
   }
+}
+
+/** For the admin: why Atlassian refused a mapping's credentials. */
+function rejectedMessage(m) {
+  const scopes = `the scopes ${REQUIRED_SCOPES.join(' and ')}`;
+  if (authOf(m) === AUTH_OAUTH) return `Atlassian rejected the client ID or secret, or the credential lacks ${scopes}.`;
+  if (viaOf(m) === VIA_GATEWAY) return `Jira rejected the email or scoped API token, or the token lacks ${scopes}.`;
+  return 'Jira rejected the email or API token.';
 }
 
 const grantSummary = (g) => ({
@@ -2179,33 +2199,62 @@ resolver.define(
       authorOrgs: authorOrgsOf(config),
     });
 
-    // Verify every new token first, so a typo never replaces a working token.
+    // Verify every new secret or token first, so a typo never replaces a working one.
     const saved = [];
     for (const m of input) {
       const prev = existing.find((x) => x.id === m.id);
-      if (!m.token) {
+      if (!m.credential) {
         saved.push({ ...prev, org: m.org });
         continue;
       }
-      let me;
+      const oauth = m.auth === AUTH_OAUTH;
+      const what = oauth ? 'client ID or secret of the service account' : 'email or API token of the dedicated user';
+      let found;
       try {
-        me = await getAsDedicatedUser(m.email, m.token, '/rest/api/3/myself');
+        found = await identifyCredential(
+          oauth ? { auth: m.auth, clientId: m.clientId, secret: m.credential } : { auth: m.auth, email: m.email, token: m.credential },
+        );
       } catch (e) {
-        console.warn(`mapping ${m.org}: token check failed: ${e.message}`);
+        console.warn(`mapping ${m.org}: credential check failed: ${e.message}`);
         throw new UserFacingError(
-          e.auth ? `${m.org}: Jira rejected the email or API token of the dedicated user.` : `${m.org}: checking the API token failed.`,
+          e.auth
+            ? `${m.org}: Atlassian rejected the ${what}. ${oauth ? 'The credential' : 'A scoped token'} needs the scopes ${REQUIRED_SCOPES.join(' and ')}.`
+            : `${m.org}: checking the ${oauth ? 'client credentials' : 'API token'} failed.`,
         );
       }
-      if (me.emailAddress && me.emailAddress.toLowerCase() !== m.email) {
+      const { me, via, scopes } = found;
+      if (!oauth && me.emailAddress && me.emailAddress.toLowerCase() !== m.email) {
         throw new UserFacingError(`${m.org}: the API token belongs to a different user.`);
       }
-      saved.push({ id: m.id ?? randomUUID(), org: m.org, email: m.email, accountId: me.accountId, displayName: me.displayName, token: m.token });
+      const missing = missingScopes(scopes);
+      if (missing.length) throw new UserFacingError(`${m.org}: the service account's credential lacks the scope ${missing.join(' and ')}.`);
+      const id = m.id ?? randomUUID();
+      saved.push({
+        id,
+        org: m.org,
+        auth: m.auth,
+        ...(oauth ? { clientId: m.clientId } : { email: m.email, via }),
+        accountId: me.accountId,
+        displayName: me.displayName,
+        credential: m.credential,
+      });
+      console.info(`mapping ${m.org}: ${oauth ? `service account client ${m.clientId}` : `API token via ${via}`} is ${me.accountId}`);
     }
 
-    for (const m of saved) if (m.token) await kvs.setSecret(tokenKey(m.id), m.token);
+    // Store the new secret or token under the key of its sign-in type and drop the other one.
+    for (const m of saved) {
+      if (!m.credential) continue;
+      const oauth = m.auth === AUTH_OAUTH;
+      await kvs.setSecret(oauth ? secretKey(m.id) : tokenKey(m.id), m.credential);
+      await kvs.deleteSecret(oauth ? tokenKey(m.id) : secretKey(m.id));
+      await forgetAccessToken(m.id);
+    }
     const keep = new Set(saved.map((m) => m.id));
-    for (const m of existing) {
-      if (!keep.has(m.id)) await kvs.deleteSecret(tokenKey(m.id));
+    for (const m of config.orgMappings ?? []) {
+      if (!m?.id || keep.has(m.id)) continue;
+      await kvs.deleteSecret(tokenKey(m.id));
+      await kvs.deleteSecret(secretKey(m.id));
+      await forgetAccessToken(m.id);
     }
     for (const m of existing) await kvs.delete(grantKey(m.id));
     readCache.clear();
@@ -2218,7 +2267,7 @@ resolver.define(
     const before = new Map(existing.map((m) => [m.id, m]));
     for (const m of saved) {
       const prev = before.get(m.id);
-      if (!prev || m.token || prev.org !== m.org) {
+      if (!prev || m.credential || prev.org !== m.org) {
         await audit({ accountId: req.context.accountId, org: m.org, mode: 'admin', action: 'mapping-saved', target: m.accountId });
       }
     }

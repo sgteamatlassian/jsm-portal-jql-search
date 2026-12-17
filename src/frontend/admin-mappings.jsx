@@ -15,6 +15,19 @@ import {
   Textfield,
 } from '@forge/react';
 
+const AUTH_OPTIONS = [
+  { value: 'oauth', label: 'Service account (client ID + secret)' },
+  { value: 'token', label: 'User (email + API token)' },
+];
+const isOauth = (m) => m?.auth === 'oauth';
+/** How a mapping signs in, for the table. */
+const signInLabel = (m) => (isOauth(m) ? 'Service account' : m?.via === 'gateway' ? 'Scoped API token' : 'API token');
+/** The account a mapping signs in as, for the table. */
+const accountLabel = (m) => {
+  const id = isOauth(m) ? `client ${m.clientId}` : m.email;
+  return m.displayName ? `${m.displayName} (${id})` : id;
+};
+
 const newId = () => `n-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 
 /** One line per project the dedicated user grants ("KEY: levels"), then the browsable projects that are not used. */
@@ -77,7 +90,7 @@ function WarningList({ check }) {
  */
 export function MappingsSection({ call, initialMappings, orgNames, needOrgs, authorOrgs = [] }) {
   const [mappings, setMappings] = useState(initialMappings);
-  const [draft, setDraft] = useState(null); // { id, org, email, token, isNew }
+  const [draft, setDraft] = useState(null); // { id, org, auth, email, clientId, credential, isNew }
   const [dirty, setDirty] = useState(false);
   const [msg, setMsg] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -96,13 +109,30 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
 
   const applyDraft = () => {
     if (!draft.org) return setMsg({ appearance: 'error', text: 'Choose an organization.' });
-    if (!draft.email.trim()) return setMsg({ appearance: 'error', text: "Enter the dedicated user's email address." });
+    const oauth = isOauth(draft);
     const stored = mappings.find((m) => m.id === draft.id);
-    const emailChanged = stored && stored.email !== draft.email.trim().toLowerCase();
-    if ((draft.isNew || emailChanged) && !draft.token.trim()) {
-      return setMsg({ appearance: 'error', text: "Enter the dedicated user's API token." });
+    const email = draft.email.trim().toLowerCase();
+    const clientId = draft.clientId.trim();
+    if (oauth && !clientId) return setMsg({ appearance: 'error', text: "Enter the service account's client ID." });
+    if (!oauth && !email) return setMsg({ appearance: 'error', text: "Enter the dedicated user's email address." });
+    // A new account or another sign-in type needs a new secret or token: the stored one belongs to something else.
+    const sameAccount = stored && isOauth(stored) === oauth && (oauth ? stored.clientId === clientId : stored.email === email);
+    if ((draft.isNew || !sameAccount) && !draft.credential.trim()) {
+      return setMsg({
+        appearance: 'error',
+        text: oauth ? "Enter the service account's client secret." : "Enter the dedicated user's API token.",
+      });
     }
-    const m = { id: draft.id, org: draft.org, email: draft.email.trim().toLowerCase(), token: draft.token.trim() || undefined, pending: true };
+    const m = {
+      id: draft.id,
+      org: draft.org,
+      auth: draft.auth,
+      email: oauth ? undefined : email,
+      clientId: oauth ? clientId : undefined,
+      via: oauth || !sameAccount ? undefined : stored.via,
+      credential: draft.credential.trim() || undefined,
+      pending: true,
+    };
     setMappings((list) => (list.some((x) => x.id === m.id) ? list.map((x) => (x.id === m.id ? { ...x, ...m } : x)) : [...list, m]));
     setDraft(null);
     touch();
@@ -110,7 +140,11 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
 
   const save = async () => {
     setSaving(true);
-    const payload = mappings.map((m) => ({ id: m.id, org: m.org, email: m.email, token: m.token }));
+    const payload = mappings.map((m) =>
+      isOauth(m)
+        ? { id: m.id, org: m.org, auth: 'oauth', clientId: m.clientId, secret: m.credential }
+        : { id: m.id, org: m.org, auth: 'token', email: m.email, token: m.credential },
+    );
     const res = await call('saveMappings', { orgMappings: payload });
     setSaving(false);
     if (res.error) return setMsg({ appearance: 'error', text: res.error });
@@ -140,8 +174,12 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
         Author organizations (e.g. SG) don't get a dedicated user.
       </Text>
       <Text>
-        Create an API token while logged in as the dedicated user (id.atlassian.com → Security → API tokens). The
-        token is kept in the app's secret storage and is never shown again. Access taken away from the user applies
+        The dedicated user signs in one of two ways. A service account: in admin.atlassian.com → Directory → Service
+        accounts, create an OAuth 2.0 credential with the scopes read:jira-work and read:jira-user and enter its
+        client ID and secret. A user: create an API token while logged in as that user (id.atlassian.com → Security →
+        API tokens) and enter its email and token; a classic token works, and so does a scoped token with the same
+        two scopes (the app finds out which when saving). Secrets and tokens are kept in the app's secret storage
+        and are never shown again. Access taken away from the user applies
         within a minute, new access within 10 minutes. If the token stops working, the organization's customers get
         an error until it is replaced.
       </Text>
@@ -159,10 +197,14 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
           key: m.id,
           cells: [
             { key: 'o', content: m.org },
-            { key: 'u', content: m.displayName ? `${m.displayName} (${m.email})` : m.email },
+            { key: 'u', content: accountLabel(m) },
             {
               key: 's',
-              content: m.pending ? <Lozenge appearance="moved">Not saved</Lozenge> : <Lozenge appearance="success">Token stored</Lozenge>,
+              content: m.pending ? (
+                <Lozenge appearance="moved">Not saved</Lozenge>
+              ) : (
+                <Lozenge appearance="success">{`${signInLabel(m)} stored`}</Lozenge>
+              ),
             },
             {
               key: 'a',
@@ -177,7 +219,7 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
                     appearance="subtle"
                     onClick={() => {
                       needOrgs();
-                      setDraft({ id: m.id, org: m.org, email: m.email, token: '', isNew: false });
+                      setDraft({ id: m.id, org: m.org, auth: isOauth(m) ? 'oauth' : 'token', email: m.email ?? '', clientId: m.clientId ?? '', credential: '', isNew: false });
                     }}
                   >
                     Edit
@@ -211,7 +253,7 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
           <Button
             onClick={() => {
               needOrgs();
-              setDraft({ id: newId(), org: '', email: '', token: '', isNew: true });
+              setDraft({ id: newId(), org: '', auth: 'oauth', email: '', clientId: '', credential: '', isNew: true });
             }}
           >
             Add dedicated user
@@ -228,30 +270,58 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
               value={orgOptions.find((o) => o.value === draft.org) ?? null}
               onChange={(v) => setDraft((d) => ({ ...d, org: v?.value ?? '' }))}
             />
-            <Label labelFor="map-email">Dedicated user's email</Label>
-            <Textfield
-              id="map-email"
-              value={draft.email}
-              maxLength={254}
-              onChange={(e) => {
-                const email = e.target.value;
-                setDraft((d) => ({ ...d, email }));
-              }}
+            <Label labelFor="map-auth">Signs in as</Label>
+            <Select
+              inputId="map-auth"
+              options={AUTH_OPTIONS}
+              value={AUTH_OPTIONS.find((o) => o.value === draft.auth)}
+              onChange={(v) => setDraft((d) => ({ ...d, auth: v?.value ?? 'oauth', credential: '' }))}
             />
-            <Label labelFor="map-token">API token{draft.isNew ? '' : ' (leave empty to keep the stored token)'}</Label>
+            {isOauth(draft) ? (
+              <>
+                <Label labelFor="map-client">Client ID</Label>
+                <Textfield
+                  id="map-client"
+                  value={draft.clientId}
+                  maxLength={200}
+                  autoComplete="off"
+                  onChange={(e) => {
+                    const clientId = e.target.value;
+                    setDraft((d) => ({ ...d, clientId }));
+                  }}
+                />
+              </>
+            ) : (
+              <>
+                <Label labelFor="map-email">Dedicated user's email</Label>
+                <Textfield
+                  id="map-email"
+                  value={draft.email}
+                  maxLength={254}
+                  onChange={(e) => {
+                    const email = e.target.value;
+                    setDraft((d) => ({ ...d, email }));
+                  }}
+                />
+              </>
+            )}
+            <Label labelFor="map-secret">
+              {isOauth(draft) ? 'Client secret' : 'API token'}
+              {draft.isNew ? '' : ` (leave empty to keep the stored ${isOauth(draft) ? 'secret' : 'token'})`}
+            </Label>
             <Textfield
-              id="map-token"
+              id="map-secret"
               type="password"
-              value={draft.token}
+              value={draft.credential}
               autoComplete="off"
               onChange={(e) => {
-                const token = e.target.value;
-                setDraft((d) => ({ ...d, token }));
+                const credential = e.target.value;
+                setDraft((d) => ({ ...d, credential }));
               }}
             />
             <SectionMessage appearance="warning">
               <Text>
-                Everything this user can see in Jira becomes visible to every customer of the organization. Use an
+                Everything this account can see in Jira becomes visible to every customer of the organization. Use an
                 account that is only used for this, and give it only the projects and security levels the
                 organization should see.
               </Text>
@@ -270,9 +340,9 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
 
       <Inline space="space.100" alignBlock="center">
         <Button appearance="primary" onClick={save} isDisabled={saving || !dirty}>
-          {saving ? 'Checking tokens…' : 'Save mappings'}
+          {saving ? 'Checking credentials…' : 'Save mappings'}
         </Button>
-        {dirty && <Text>Unsaved changes. Saving checks each new token with Jira.</Text>}
+        {dirty && <Text>Unsaved changes. Saving checks each new secret or token with Atlassian.</Text>}
       </Inline>
       {msg && (
         <SectionMessage appearance={msg.appearance}>
