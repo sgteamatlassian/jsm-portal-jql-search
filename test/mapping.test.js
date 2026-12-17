@@ -85,11 +85,11 @@ test('service account mappings (client ID + secret) are validated', () => {
     ],
   };
   assert.deepEqual(normaliseOrgMappings([{ org: 'Acme', auth: 'oauth', clientId: ' abcdEFGH1234 ', secret: ' s3cret ' }], { ...ctx, existing: [] }), [
-    { id: null, org: 'Acme', auth: 'oauth', email: null, clientId: 'abcdEFGH1234', credential: 's3cret' },
+    { id: null, org: 'Acme', auth: 'oauth', email: null, clientId: 'abcdEFGH1234', credential: 's3cret', allowComments: false },
   ]);
   // The same client ID keeps the stored secret.
   assert.deepEqual(normaliseOrgMappings([{ id: 'm2', org: 'Globex', auth: 'oauth', clientId: 'Client-ABC123' }], ctx), [
-    { id: 'm2', org: 'Globex', auth: 'oauth', email: null, clientId: 'Client-ABC123', credential: null },
+    { id: 'm2', org: 'Globex', auth: 'oauth', email: null, clientId: 'Client-ABC123', credential: null, allowComments: false },
   ]);
   // Another client ID, or switching an API token mapping to OAuth, needs a secret.
   assert.throws(() => normaliseOrgMappings([{ id: 'm2', org: 'Globex', auth: 'oauth', clientId: 'Client-XYZ999' }], ctx), /client secret/);
@@ -101,16 +101,24 @@ test('service account mappings (client ID + secret) are validated', () => {
   assert.throws(() => normaliseOrgMappings([{ org: 'Acme', auth: 'basic', email: 'a@b.co', token: 't' }], ctx), /sign-in type/);
 });
 
+test('comments are only allowed when switched on explicitly', () => {
+  const ctx = { knownOrgNames: ['Acme'], existing: [] };
+  const one = (allowComments) => normaliseOrgMappings([{ org: 'Acme', email: 'a@b.co', token: 't', allowComments }], ctx)[0].allowComments;
+  assert.equal(one(true), true);
+  assert.equal(one('true'), false);
+  assert.equal(one(undefined), false);
+});
+
 test('dedicated user mappings are validated', () => {
   const ctx = { knownOrgNames: ['Acme', 'Globex'], existing: [{ id: 'm1', org: 'Acme', email: 'portal-acme@example.com' }] };
   // New mapping: email + token required.
   assert.deepEqual(normaliseOrgMappings([{ org: 'Globex', email: ' Portal-Globex@Example.com ', token: 'tok' }], ctx), [
-    { id: null, org: 'Globex', auth: 'token', email: 'portal-globex@example.com', clientId: null, credential: 'tok' },
+    { id: null, org: 'Globex', auth: 'token', email: 'portal-globex@example.com', clientId: null, credential: 'tok', allowComments: false },
   ]);
   assert.throws(() => normaliseOrgMappings([{ org: 'Globex', email: 'portal-globex@example.com' }], ctx), /API token/);
   // Existing mapping with the same email keeps its stored token.
   assert.deepEqual(normaliseOrgMappings([{ id: 'm1', org: 'Acme', email: 'portal-acme@example.com' }], ctx), [
-    { id: 'm1', org: 'Acme', auth: 'token', email: 'portal-acme@example.com', clientId: null, credential: null },
+    { id: 'm1', org: 'Acme', auth: 'token', email: 'portal-acme@example.com', clientId: null, credential: null, allowComments: false },
   ]);
   // A changed email needs a new token.
   assert.throws(() => normaliseOrgMappings([{ id: 'm1', org: 'Acme', email: 'other@example.com' }], ctx), /API token/);

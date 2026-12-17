@@ -153,6 +153,9 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = 
   const openRun = useRef(0); // only the newest open() may change the overlay
   const openUrl = useRef(null); // object URL of the file in the overlay, released when it closes
   const [newestFirst, setNewestFirst] = useState(() => storedOrder() !== 'oldest');
+  const [commentText, setCommentText] = useState('');
+  const [posting, setPosting] = useState(false);
+  const [postMsg, setPostMsg] = useState(null); // { error } | { ok }
 
   const toggleOrder = () => {
     const next = !newestFirst;
@@ -209,12 +212,31 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = 
     setOpened(null);
   };
 
+  const reload = () =>
+    call('issueDetail', { key: ticketKey, viewAs: viewAs || undefined }).then((r) => (r.error ? setError(r.error) : setData(r)));
+
   useEffect(() => {
     setData(null);
     setError(null);
+    setCommentText('');
+    setPostMsg(null);
     closeOpened();
-    call('issueDetail', { key: ticketKey, viewAs: viewAs || undefined }).then((r) => (r.error ? setError(r.error) : setData(r)));
+    reload();
   }, [ticketKey, viewAs]);
+
+  /** Post the comment (as the organization's dedicated user, see addComment), then show it. */
+  const postComment = async () => {
+    if (!commentText.trim() || posting) return;
+    setPosting(true);
+    setPostMsg(null);
+    const r = await call('addComment', { key: ticketKey, text: commentText, viewAs: viewAs || undefined });
+    setPosting(false);
+    if (r.error) return setPostMsg({ error: r.error });
+    setCommentText('');
+    setPostMsg({ ok: true });
+    if (!newestFirst) setNewestFirst(true); // the new comment is at the top
+    reload();
+  };
 
   useEffect(() => {
     const onKey = (e) => e.key === 'Escape' && (opened ? closeOpened() : onClose?.());
@@ -393,6 +415,35 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = 
                     </button>
                   )}
                 </div>
+                {data.canComment && (
+                  <div className="add-comment">
+                    <textarea
+                      value={commentText}
+                      maxLength={5000}
+                      rows={3}
+                      placeholder="Add a comment…"
+                      aria-label="Add a comment"
+                      disabled={posting}
+                      onChange={(e) => {
+                        setCommentText(e.target.value);
+                        setPostMsg(null);
+                      }}
+                    />
+                    <div className="add-comment-actions">
+                      <button className="primary" onClick={postComment} disabled={posting || !commentText.trim()}>
+                        {posting ? 'Saving…' : 'Save'}
+                      </button>
+                      {commentText && !posting && (
+                        <button className="subtle" onClick={() => setCommentText('')}>
+                          Cancel
+                        </button>
+                      )}
+                      <span className="hint">Visible to everyone who can see this ticket. Your name is added to the comment.</span>
+                    </div>
+                    {postMsg?.error && <p className="msg error">{postMsg.error}</p>}
+                    {postMsg?.ok && <p className="hint">Comment added.</p>}
+                  </div>
+                )}
                 {comments.length === 0 && <p className="hint">No comments.</p>}
                 {shownComments.map((c) => (
                   // The comment's own id: comments with the same author and time (imported ones) would otherwise

@@ -164,6 +164,12 @@ button.icon svg { display: block; }
 button.sort { font-size: 12px; min-height: 28px; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border); }
 button.sort:hover { background: var(--hover); }
 .comment { display: flex; gap: 12px; padding: 16px 0; border-bottom: 1px solid var(--border); }
+/* Adding a comment to a software ticket (posted as the organization's dedicated user) */
+.add-comment { padding: 12px 0 4px; display: flex; flex-direction: column; gap: 8px; }
+.add-comment textarea { font: inherit; width: 100%; box-sizing: border-box; min-height: 72px; resize: vertical; padding: 8px; border: 1px solid var(--border); border-radius: 3px; background: var(--ds-background-input, #fff); color: var(--text); }
+.add-comment textarea:focus { outline: 2px solid var(--ds-border-focused, #388bff); outline-offset: -1px; }
+.add-comment-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.add-comment .msg { margin: 0; }
 .comment:last-child { border-bottom: 0; }
 .avatar { flex: none; width: 32px; height: 32px; border-radius: 50%; background: var(--ds-background-neutral, #091e420f); color: var(--subtle); font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center; }
 .avatar.small { display: inline-flex; width: 24px; height: 24px; font-size: 10px; margin-right: 8px; vertical-align: middle; }

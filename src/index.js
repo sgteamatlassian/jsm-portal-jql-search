@@ -78,6 +78,7 @@ import {
   tokenKey,
 } from './read-user.js';
 import { AUTH_OAUTH, authOf, missingScopes, REQUIRED_SCOPES, VIA_GATEWAY, viaOf } from './lib/credentials.js';
+import { canComment, commentAdf, CommentInputError, normaliseCommentText } from './lib/comments.js';
 import { audit, readAudit } from './audit.js';
 import { MODE, READ_USER_FAILED_MESSAGE, resolveAccess } from './lib/access.js';
 import { MAX_COMMENTS } from './lib/panel.js';
@@ -411,7 +412,7 @@ async function getScope(req, viewAs, what = 'search', target = null) {
       grantsByOrg: { [access.org]: grants },
     });
     console.info(`scope: dedicated user of 1 org, ${rules.length} rule(s), ${scopeProjectKeys(rules).length} project(s)`);
-    return { ...scope, rules, orgs: [access.org] };
+    return { ...scope, rules, orgs: [access.org], viewingAs };
   }
   // No dedicated user (or an author's own access): the classic rule, run as the app.
   const rules = buildScopeRules({ orgs, baseProjectKeys: projectKeys, allLevelNames: await getAllSecurityLevelNames() });
@@ -2001,6 +2002,8 @@ resolver.define(
     return {
       key,
       comments: commentViews(comments, files, budget, MAX_COMMENTS),
+      // Customers may add a comment (posted as the dedicated user) when the admin allowed it; see addComment.
+      canComment: canComment({ mapping: scope.mapping, viewingAs: scope.viewingAs, fromReadUser: readsAsReadUser(scope, key) }),
       attachments,
       descriptionBlocks,
       ...target(key),
@@ -2032,6 +2035,59 @@ resolver.define(
   }),
 );
 
+/**
+ * Add a comment to a software ticket from the read-only view (lib/comments.js). Portal customers can't comment
+ * on software projects themselves, so it is posted as the organization's dedicated user, starting with the
+ * customer's name. The ticket is loaded with the caller's access first, exactly as for viewing it; whether the
+ * dedicated user may comment there (Add Comments, and write:jira-work for scoped tokens and service accounts)
+ * is Jira's decision.
+ */
+resolver.define(
+  'addComment',
+  handle('Adding the comment', async (req) => {
+    const key = String(req.payload?.key ?? '');
+    let text;
+    try {
+      text = normaliseCommentText(req.payload?.text);
+    } catch (e) {
+      if (e instanceof CommentInputError) throw new UserFacingError(e.message);
+      throw e;
+    }
+    const { scope } = await loadTicket(req, key, 'comment check');
+    if (!canComment({ mapping: scope.mapping, viewingAs: scope.viewingAs, fromReadUser: readsAsReadUser(scope, key) })) {
+      throw new UserFacingError("Comments can't be added to this ticket here.");
+    }
+    const entry = { ...scope.auditEntry, action: 'comment', target: key };
+    const authorName = await getDisplayName(req.context.accountId);
+    let created;
+    try {
+      created = await requestAsReadUser(scope.mapping, `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, {
+        method: 'POST',
+        body: { body: commentAdf({ text, authorName, org: scope.mapping.org }) },
+      });
+    } catch (e) {
+      if (!(e instanceof ReadUserError)) throw e;
+      console.warn(`comment on ${key} as the dedicated user of ${scope.mapping.org} failed: ${e.message}`);
+      await audit({ ...entry, result: 'error', detail: `${e.kind}${e.status ? ` HTTP ${e.status}` : ''}` });
+      if (e.status === 403) {
+        throw new UserFacingError("Your organization's Jira user may not comment on this ticket. Please contact your administrator.");
+      }
+      if (e.status === 401 || e.kind === 'missing-token') {
+        throw new UserFacingError(
+          "The comment could not be posted because Jira refused your organization's Jira user. Please contact your administrator.",
+        );
+      }
+      if (e.status === 400) throw new UserFacingError(`The comment could not be posted: ${jiraErrorText(e.body) || 'Jira refused it.'}`);
+      throw new UserFacingError('The comment could not be posted. Please try again later.');
+    }
+    // The next view must show it: drop cached comment pages and file lists of this ticket.
+    for (const k of readCache.keys()) if (k.includes(`/issue/${key}/comment`)) readCache.delete(k);
+    ticketFiles.delete(ticketFilesKey(req, key));
+    await audit({ ...entry, detail: created?.id ? `comment ${created.id}` : undefined });
+    return { id: created?.id ? String(created.id) : null };
+  }),
+);
+
 // --- Organization → dedicated Jira user ------------------------------------
 //
 // The admin stores, per organization, a dedicated Jira user's email + API token. The token lives in Forge
@@ -2059,6 +2115,7 @@ const publicMapping = (m) => ({
   ...(authOf(m) === AUTH_OAUTH ? { clientId: m.clientId } : { email: m.email, via: viaOf(m) }), // via: 'site' (classic) or 'gateway' (scoped)
   accountId: m.accountId,
   displayName: m.displayName,
+  allowComments: Boolean(m.allowComments), // customers may comment on software tickets (lib/comments.js)
 });
 
 const JSON_ACCEPT = { headers: { Accept: 'application/json' } };
@@ -2095,7 +2152,7 @@ async function namedInBrowse(key, accountId) {
 /**
  * What a dedicated user grants: [{ key, levels }] for the projects it can browse AND is named in individually,
  * the browsable projects left out ([{ key, reason }]), and whether the project list was cut off.
- * `creds`: { email, token, via } (read-user.js credentialsOf).
+ * `creds`: the dedicated user's credentials (read-user.js credentialsOf).
  */
 async function readUserPermissions(creds) {
   const { accountId } = await getAsDedicatedUser(creds, '/rest/api/3/myself');
@@ -2204,7 +2261,7 @@ resolver.define(
     for (const m of input) {
       const prev = existing.find((x) => x.id === m.id);
       if (!m.credential) {
-        saved.push({ ...prev, org: m.org });
+        saved.push({ ...prev, org: m.org, allowComments: m.allowComments });
         continue;
       }
       const oauth = m.auth === AUTH_OAUTH;
@@ -2236,6 +2293,7 @@ resolver.define(
         ...(oauth ? { clientId: m.clientId } : { email: m.email, via }),
         accountId: me.accountId,
         displayName: me.displayName,
+        allowComments: m.allowComments,
         credential: m.credential,
       });
       console.info(`mapping ${m.org}: ${oauth ? `service account client ${m.clientId}` : `API token via ${via}`} is ${me.accountId}`);
@@ -2267,7 +2325,7 @@ resolver.define(
     const before = new Map(existing.map((m) => [m.id, m]));
     for (const m of saved) {
       const prev = before.get(m.id);
-      if (!prev || m.credential || prev.org !== m.org) {
+      if (!prev || m.credential || prev.org !== m.org || Boolean(prev.allowComments) !== Boolean(m.allowComments)) {
         await audit({ accountId: req.context.accountId, org: m.org, mode: 'admin', action: 'mapping-saved', target: m.accountId });
       }
     }

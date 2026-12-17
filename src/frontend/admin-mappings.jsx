@@ -3,6 +3,7 @@ import { Expand } from './expand';
 import {
   Box,
   Button,
+  Checkbox,
   DynamicTable,
   Heading,
   Inline,
@@ -90,7 +91,7 @@ function WarningList({ check }) {
  */
 export function MappingsSection({ call, initialMappings, orgNames, needOrgs, authorOrgs = [] }) {
   const [mappings, setMappings] = useState(initialMappings);
-  const [draft, setDraft] = useState(null); // { id, org, auth, email, clientId, credential, isNew }
+  const [draft, setDraft] = useState(null); // { id, org, auth, email, clientId, credential, allowComments, isNew }
   const [dirty, setDirty] = useState(false);
   const [msg, setMsg] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -131,6 +132,7 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
       clientId: oauth ? clientId : undefined,
       via: oauth || !sameAccount ? undefined : stored.via,
       credential: draft.credential.trim() || undefined,
+      allowComments: Boolean(draft.allowComments),
       pending: true,
     };
     setMappings((list) => (list.some((x) => x.id === m.id) ? list.map((x) => (x.id === m.id ? { ...x, ...m } : x)) : [...list, m]));
@@ -142,8 +144,8 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
     setSaving(true);
     const payload = mappings.map((m) =>
       isOauth(m)
-        ? { id: m.id, org: m.org, auth: 'oauth', clientId: m.clientId, secret: m.credential }
-        : { id: m.id, org: m.org, auth: 'token', email: m.email, token: m.credential },
+        ? { id: m.id, org: m.org, auth: 'oauth', clientId: m.clientId, secret: m.credential, allowComments: Boolean(m.allowComments) }
+        : { id: m.id, org: m.org, auth: 'token', email: m.email, token: m.credential, allowComments: Boolean(m.allowComments) },
     );
     const res = await call('saveMappings', { orgMappings: payload });
     setSaving(false);
@@ -197,7 +199,7 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
           key: m.id,
           cells: [
             { key: 'o', content: m.org },
-            { key: 'u', content: accountLabel(m) },
+            { key: 'u', content: m.allowComments ? `${accountLabel(m)} · customers may comment` : accountLabel(m) },
             {
               key: 's',
               content: m.pending ? (
@@ -219,7 +221,16 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
                     appearance="subtle"
                     onClick={() => {
                       needOrgs();
-                      setDraft({ id: m.id, org: m.org, auth: isOauth(m) ? 'oauth' : 'token', email: m.email ?? '', clientId: m.clientId ?? '', credential: '', isNew: false });
+                      setDraft({
+                        id: m.id,
+                        org: m.org,
+                        auth: isOauth(m) ? 'oauth' : 'token',
+                        email: m.email ?? '',
+                        clientId: m.clientId ?? '',
+                        credential: '',
+                        allowComments: Boolean(m.allowComments),
+                        isNew: false,
+                      });
                     }}
                   >
                     Edit
@@ -253,7 +264,7 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
           <Button
             onClick={() => {
               needOrgs();
-              setDraft({ id: newId(), org: '', auth: 'oauth', email: '', clientId: '', credential: '', isNew: true });
+              setDraft({ id: newId(), org: '', auth: 'oauth', email: '', clientId: '', credential: '', allowComments: false, isNew: true });
             }}
           >
             Add dedicated user
@@ -319,6 +330,19 @@ export function MappingsSection({ call, initialMappings, orgNames, needOrgs, aut
                 setDraft((d) => ({ ...d, credential }));
               }}
             />
+            <Checkbox
+              name="map-comments"
+              label="Customers may comment on software tickets (posted as this account, starting with the customer's name)"
+              isChecked={Boolean(draft.allowComments)}
+              onChange={(e) => {
+                const allowComments = Boolean(e?.target?.checked);
+                setDraft((d) => ({ ...d, allowComments }));
+              }}
+            />
+            <Text>
+              For comments the account also needs Add Comments in the software projects and, for a service account
+              or scoped token, the scope write:jira-work. Comments are visible to everyone who can see the ticket.
+            </Text>
             <SectionMessage appearance="warning">
               <Text>
                 Everything this account can see in Jira becomes visible to every customer of the organization. Use an

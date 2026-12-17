@@ -176,6 +176,17 @@ managed in Jira, not in the app. An organization switches over as soon as the us
 - At most one dedicated user per organization; at most 200 projects per user are used.
 - Author organizations (e.g. SG) can't get a dedicated user. With view-as, the viewed organization's dedicated
   user applies.
+- **Comments on software tickets** (`addComment` in `src/index.js`, `src/lib/comments.js`). Portal customers have
+  no Jira license and can't comment on software projects themselves. If the admin ticks "Customers may comment on
+  software tickets" for the organization's mapping (off by default), the ticket view shows a comment box on
+  tickets that came through the dedicated user (not on the organization's own service requests, which are
+  commented on in the portal, and not for authors using view-as). The comment is posted **as the dedicated user**
+  and starts with *"Comment from <name> (<organization>) via the portal:"*; plain text only, at most 5,000
+  characters, no attachments, no editing. The ticket is checked with the caller's access first, exactly as for
+  viewing it. Jira decides the rest: the dedicated user needs **Add Comments** in the project, and a service
+  account or scoped token also the scope **`write:jira-work`** (classic API tokens need nothing more). Software
+  projects have no internal comments, so a comment is visible to everyone who can see the ticket. Every comment
+  writes an access log entry (`comment`, with the comment id, or `error`).
 - Every ticket opens in the app's **read-only ticket view** inside Reporting, so opening one never leaves it
   and "Back" returns to the results as they were. Tickets of the searchable service projects also show "Open in
   portal" there (below the dates), which opens the request in the portal in a new tab (to comment or act on

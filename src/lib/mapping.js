@@ -27,8 +27,9 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  *   { id?, org, auth: 'oauth', clientId, secret? }   service account, client id + client secret
  *   { id?, org, auth: 'token', email, token? }       user, email + API token (auth may be left out)
  * `existing` are the stored mappings (to know which already have a secret or token).
- * Returns [{ id, org, auth, email, clientId, credential }]: email or clientId is null for the other auth;
- * credential is the new secret or token, or null (= keep the stored one).
+ * Returns [{ id, org, auth, email, clientId, credential, allowComments }]: email or clientId is null for the other
+ * auth; credential is the new secret or token, or null (= keep the stored one); allowComments: customers may comment
+ * on software tickets (lib/comments.js), off unless exactly true.
  */
 export function normaliseOrgMappings(mappings, { knownOrgNames, existing = [], authorOrgs = [] }) {
   if (mappings === undefined || mappings === null) return [];
@@ -60,7 +61,7 @@ export function normaliseOrgMappings(mappings, { knownOrgNames, existing = [], a
       // A changed client id or sign-in type needs a new secret: the stored one belongs to something else.
       const keeps = prev && authOf(prev) === AUTH_OAUTH && prev.clientId === clientId;
       if (!credential && !keeps) throw new MappingInputError(`${where} (${m.org}): enter the service account's client secret.`);
-      return { id, org: m.org, auth, email: null, clientId, credential };
+      return { id, org: m.org, auth, email: null, clientId, credential, allowComments: m.allowComments === true };
     }
     const email = String(m.email ?? '').trim().toLowerCase();
     if (!EMAIL.test(email) || email.length > MAX_EMAIL) {
@@ -69,7 +70,7 @@ export function normaliseOrgMappings(mappings, { knownOrgNames, existing = [], a
     // A changed email or sign-in type needs a new token: the stored one belongs to something else.
     const keeps = prev && authOf(prev) === AUTH_TOKEN && prev.email === email;
     if (!credential && !keeps) throw new MappingInputError(`${where} (${m.org}): enter the dedicated user's API token.`);
-    return { id, org: m.org, auth, email, clientId: null, credential };
+    return { id, org: m.org, auth, email, clientId: null, credential, allowComments: m.allowComments === true };
   });
 }
 
