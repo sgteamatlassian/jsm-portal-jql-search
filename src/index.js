@@ -79,6 +79,7 @@ import {
 } from './read-user.js';
 import { AUTH_OAUTH, authOf, missingScopes, REQUIRED_SCOPES, VIA_GATEWAY, viaOf } from './lib/credentials.js';
 import { canComment, commentAdf, CommentInputError, normaliseCommentText } from './lib/comments.js';
+import { editorToAdf, RichTextError } from './lib/adf.js';
 import { audit, readAudit } from './audit.js';
 import { MODE, READ_USER_FAILED_MESSAGE, resolveAccess } from './lib/access.js';
 import { MAX_COMMENTS } from './lib/panel.js';
@@ -2011,6 +2012,8 @@ resolver.define(
       type: { name: f.issuetype?.name ?? '', id: f.issuetype?.id ?? null },
       icons,
       status: { name: f.status?.name ?? '', category: f.status?.statusCategory?.key ?? '' },
+      // Shown next to the status, as in Jira; null while unresolved.
+      resolution: f.resolution?.name ?? null,
       project: f.project?.name ?? '',
       dates: { created: f.created ?? null, updated: f.updated ?? null, resolved: f.resolutiondate ?? null },
       fields: [
@@ -2019,13 +2022,13 @@ resolver.define(
         ['Request type', ctx.requestTypeField ? f[ctx.requestTypeField]?.requestType?.name : ''],
         ['Assignee', f.assignee?.displayName ?? 'Unassigned', f.assignee ? 'user' : undefined],
         ['Reporter', f.reporter?.displayName, 'user'],
-        ['Resolution', f.resolution?.name],
         ['Due', f.duedate, 'date'],
         ['Fix versions', names(f.fixVersions).join(', ')],
         ['Components', names(f.components).join(', ')],
         ['Labels', (f.labels ?? []).join(', ')],
-        // Approved custom fields go under "More fields", as in Jira.
-        ...ctx.customFields.map((c) => (c.asset ? [c.name, assetValueNames(f[c.id]), 'tags', true] : [c.name, customCell(f[c.id]), undefined, true])),
+        // Approved custom fields go under "More fields", as in Jira; asset fields (Product …) are shown as cards in
+        // the key details instead.
+        ...ctx.customFields.map((c) => (c.asset ? [c.name, assetValueNames(f[c.id]), 'asset'] : [c.name, customCell(f[c.id]), undefined, true])),
       ]
         .filter(([, v]) => (Array.isArray(v) ? v.length : v))
         .map(([label, value, kind, more]) => ({ label, value, kind, ...(more ? { more: true } : {}) })),
@@ -2046,11 +2049,14 @@ resolver.define(
   'addComment',
   handle('Adding the comment', async (req) => {
     const key = String(req.payload?.key ?? '');
+    // The comment box sends its formatted document; plain text is still accepted.
     let text;
+    let content;
     try {
-      text = normaliseCommentText(req.payload?.text);
+      if (req.payload?.doc) ({ text, content } = editorToAdf(req.payload.doc));
+      else text = normaliseCommentText(req.payload?.text);
     } catch (e) {
-      if (e instanceof CommentInputError) throw new UserFacingError(e.message);
+      if (e instanceof CommentInputError || e instanceof RichTextError) throw new UserFacingError(e.message);
       throw e;
     }
     const { scope } = await loadTicket(req, key, 'comment check');
@@ -2063,7 +2069,7 @@ resolver.define(
     try {
       created = await requestAsReadUser(scope.mapping, `/rest/api/3/issue/${encodeURIComponent(key)}/comment`, {
         method: 'POST',
-        body: { body: commentAdf({ text, authorName, org: scope.mapping.org }) },
+        body: { body: commentAdf({ text, content, authorName, org: scope.mapping.org }) },
       });
     } catch (e) {
       if (!(e instanceof ReadUserError)) throw e;

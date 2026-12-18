@@ -17,7 +17,19 @@
     "react": "^18.3.1"
   },
   "devDependencies": {
+    "@tiptap/extensions": "^3.35.2",
+    "@tiptap/pm": "^3.35.2",
+    "@tiptap/react": "^3.35.2",
+    "@tiptap/starter-kit": "^3.35.2",
     "esbuild": "^0.25.10",
     "react-dom": "^18.3.1"
+  },
+  "overrides": {
+    "prosemirror-model": "^1.25.12",
+    "prosemirror-view": "^1.42.6",
+    "prosemirror-transform": "^1.12.2",
+    "prosemirror-commands": "^1.7.2",
+    "prosemirror-dropcursor": "^1.8.4",
+    "prosemirror-history": "^1.5.1"
   }
 }

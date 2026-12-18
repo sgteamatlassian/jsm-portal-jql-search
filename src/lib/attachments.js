@@ -12,7 +12,7 @@
 // data-media-services-id="<media id>">, which matches exactly, and images as
 // <img src=".../attachment/content/<id>" alt="<name>"> in the same order as the media nodes, which are matched
 // by order and file name.
-import { adfToText } from './dashboards.js';
+import { cleanNode, cleanText, hasContent } from './adf.js';
 
 /**
  * A Forge function may answer the page with at most 5 MB, and a file travels as base64 text (a third larger).
@@ -37,7 +37,6 @@ export const MAX_INLINE_IMAGES = 40;
 export const MAX_COMMENTS_SCANNED = 500;
 
 const ATTACHMENT_URL = /\/attachment\/(?:content|thumbnail)\/(\d+)/g;
-const BLOCK_NODES = ['paragraph', 'heading', 'listItem', 'codeBlock', 'blockquote', 'rule'];
 
 /** Comments customers may read: no role/group restriction and, on service projects, not internal. */
 export const isPublicComment = (c) => Boolean(c) && !c.visibility && c.jsdPublic !== false;
@@ -106,30 +105,29 @@ export function resolveMedia(adf, html) {
 }
 
 /**
- * ADF text as blocks for the ticket view: [{ type: 'text', text } | { type: 'image' | 'file', id, name }].
- * visible: Map(attachment id -> entry of visibleAttachments). Embedded files that are unknown or not visible
- * become a text marker. budget: { images, chars } left for the whole ticket (mutated).
+ * ADF text as blocks for the ticket view:
+ * [{ type: 'rich', nodes } | { type: 'image' | 'file', id, name }]. `nodes`: the formatted text between the
+ * embedded files, reduced by adf.js cleanNode to what the view draws. visible: Map(attachment id -> entry of
+ * visibleAttachments). Embedded files that are unknown or not visible become a text marker.
+ * budget: { images, chars } left for the whole ticket (mutated).
  */
 export function adfToBlocks(adf, html, visible, budget) {
   const ids = resolveMedia(adf, html);
   const blocks = [];
-  let text = '';
+  let rich = [];
   let index = 0;
-  const addText = (s) => {
-    if (!s || budget.chars <= 0) return;
-    const part = s.slice(0, budget.chars);
-    budget.chars -= part.length;
-    text += part;
-  };
   const flush = () => {
-    if (text.trim()) blocks.push({ type: 'text', text: text.replace(/^\n+|\s+$/g, '') });
-    text = '';
+    if (hasContent(rich)) blocks.push({ type: 'rich', nodes: rich });
+    rich = [];
   };
   const walk = (node) => {
     if (!node || typeof node !== 'object') return;
     if (isMedia(node)) {
       const att = visible.get(ids[index++]);
-      if (!att) return addText(`[${node.attrs?.alt || 'embedded file'} is not available]\n`);
+      if (!att) {
+        rich.push(...cleanNode({ type: 'paragraph', content: [{ type: 'text', text: `[${node.attrs?.alt || 'embedded file'} is not available]` }] }, budget));
+        return;
+      }
       flush();
       if (att.image && budget.images > 0) {
         budget.images -= 1;
@@ -137,14 +135,17 @@ export function adfToBlocks(adf, html, visible, budget) {
       } else blocks.push({ type: 'file', id: att.id, name: att.filename });
       return;
     }
-    if (!node.content) return addText(adfToText(node));
-    node.content.forEach(walk);
-    if (BLOCK_NODES.includes(node.type)) addText('\n');
+    // Text around embedded files keeps its formatting; a container that holds a file is opened up around it.
+    if (node.type === 'doc' || mediaNodes(node).length) (node.content ?? []).forEach(walk);
+    else rich.push(...cleanNode(node, budget));
   };
   walk(adf);
   flush();
   return blocks;
 }
+
+/** Plain text of blocks (for search and fallbacks). */
+export const blocksText = (blocks) => blocks.filter((b) => b.type === 'rich').map((b) => cleanText(b.nodes)).join('\n');
 
 const isImage = (mimeType) => /^image\/(png|jpe?g|gif|webp|bmp)$/i.test(mimeType ?? '');
 
@@ -210,7 +211,7 @@ export function commentViews(comments, visible, budget, max) {
       id: String(c.id ?? out.length),
       author: c.author?.displayName ?? 'Unknown',
       created: c.created ?? null,
-      text: blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n'),
+      text: blocksText(blocks),
       blocks,
     });
   }

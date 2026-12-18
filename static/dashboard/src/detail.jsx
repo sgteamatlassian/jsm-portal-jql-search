@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { router, view } from '@forge/bridge';
 import { call, copyText, customerLink, dateTime, initials, relativeTime } from './api';
 import { TicketLink } from './table';
+import { Rich } from './rich';
+import { CommentEditor } from './comment-editor';
 
 const fileSize = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${Math.round(n / 1024)} KB` : `${(n / 1048576).toFixed(1)} MB`);
 
@@ -20,6 +22,18 @@ const DownloadIcon = () => (
 const FileIcon = () => (
   <svg {...svg} width="20" height="20">
     <path d="M4 1.500h5l3 3v10H4zM9 1.500v3h3" />
+  </svg>
+);
+const CheckIcon = () => (
+  <svg {...svg} strokeWidth="1.8">
+    <path d="M3 8.500l3 3 7-7.500" />
+  </svg>
+);
+const AssetIcon = () => (
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <rect x="2" y="4" width="20" height="16" rx="3" fill="var(--ds-background-accent-blue-subtler, #cce0ff)" stroke="var(--ds-border-brand, #0c66e4)" strokeWidth="1.5" />
+    <rect x="6" y="8" width="12" height="8" rx="1.500" fill="var(--ds-surface, #fff)" stroke="var(--ds-border-brand, #0c66e4)" />
+    <circle cx="12" cy="12" r="2.500" fill="var(--ds-icon-danger, #e2483d)" />
   </svg>
 );
 const SortIcon = () => (
@@ -99,6 +113,7 @@ function Blocks({ blocks, load, onOpen }) {
         </div>
       );
     }
+    if (b.type === 'rich') return <Rich key={i} nodes={b.nodes} />;
     return <div key={i}>{b.text}</div>;
   });
 }
@@ -153,7 +168,6 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = 
   const openRun = useRef(0); // only the newest open() may change the overlay
   const openUrl = useRef(null); // object URL of the file in the overlay, released when it closes
   const [newestFirst, setNewestFirst] = useState(() => storedOrder() !== 'oldest');
-  const [commentText, setCommentText] = useState('');
   const [posting, setPosting] = useState(false);
   const [postMsg, setPostMsg] = useState(null); // { error } | { ok }
 
@@ -218,24 +232,29 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = 
   useEffect(() => {
     setData(null);
     setError(null);
-    setCommentText('');
     setPostMsg(null);
     closeOpened();
     reload();
   }, [ticketKey, viewAs]);
 
-  /** Post the comment (as the organization's dedicated user, see addComment), then show it. */
-  const postComment = async () => {
-    if (!commentText.trim() || posting) return;
+  /**
+   * Post the comment (as the organization's dedicated user, see addComment), then show it. doc: the editor's
+   * document. Resolves to true when it was posted, so the editor can be cleared.
+   */
+  const postComment = async (doc) => {
+    if (posting) return false;
     setPosting(true);
     setPostMsg(null);
-    const r = await call('addComment', { key: ticketKey, text: commentText, viewAs: viewAs || undefined });
+    const r = await call('addComment', { key: ticketKey, doc, viewAs: viewAs || undefined });
     setPosting(false);
-    if (r.error) return setPostMsg({ error: r.error });
-    setCommentText('');
+    if (r.error) {
+      setPostMsg({ error: r.error });
+      return false;
+    }
     setPostMsg({ ok: true });
     if (!newestFirst) setNewestFirst(true); // the new comment is at the top
     reload();
+    return true;
   };
 
   useEffect(() => {
@@ -257,7 +276,9 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = 
   const attachments = data?.attachments ?? [];
   const dates = data?.dates ?? {};
   const fields = data?.fields ?? [];
-  const mainFields = fields.filter((f) => !f.more);
+  // Asset fields (Product …) are shown as cards in the key details, as in Jira.
+  const assetFields = fields.filter((f) => f.kind === 'asset');
+  const mainFields = fields.filter((f) => !f.more && f.kind !== 'asset');
   const moreFields = fields.filter((f) => f.more);
   // Linked work items grouped by relation ("is implemented by"), in order of first appearance.
   const linkGroups = new Map();
@@ -312,6 +333,19 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = 
               <details className="section" open>
                 <summary>Key details</summary>
                 <div className="keycard">
+                  {assetFields.map((f) => (
+                    <div className="keycard-field" key={f.label}>
+                      <div className="field-label">{f.label}</div>
+                      <div className="asset-cards">
+                        {f.value.map((name) => (
+                          <div className="asset-card" key={name}>
+                            <AssetIcon />
+                            <span className="asset-name">{name}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
                   <div className="field-label">Description</div>
                   <div className="description">
                     {data.descriptionBlocks?.length ? (
@@ -417,29 +451,12 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = 
                 </div>
                 {data.canComment && (
                   <div className="add-comment">
-                    <textarea
-                      value={commentText}
-                      maxLength={5000}
-                      rows={3}
-                      placeholder="Add a comment…"
-                      aria-label="Add a comment"
-                      disabled={posting}
-                      onChange={(e) => {
-                        setCommentText(e.target.value);
-                        setPostMsg(null);
-                      }}
+                    <CommentEditor
+                      key={ticketKey}
+                      onSave={postComment}
+                      posting={posting}
+                      hint="Visible to everyone who can see this ticket. Your name is added to the comment."
                     />
-                    <div className="add-comment-actions">
-                      <button className="primary" onClick={postComment} disabled={posting || !commentText.trim()}>
-                        {posting ? 'Saving…' : 'Save'}
-                      </button>
-                      {commentText && !posting && (
-                        <button className="subtle" onClick={() => setCommentText('')}>
-                          Cancel
-                        </button>
-                      )}
-                      <span className="hint">Visible to everyone who can see this ticket. Your name is added to the comment.</span>
-                    </div>
                     {postMsg?.error && <p className="msg error">{postMsg.error}</p>}
                     {postMsg?.ok && <p className="hint">Comment added.</p>}
                   </div>
@@ -468,6 +485,12 @@ export function DetailView({ ticketKey, viewAs, onClose, onDetail, closeLabel = 
             <aside className="issue-side">
               <p className="status-row">
                 <span className={`lozenge status ${data.status.category}`}>{data.status.name}</span>
+                {data.resolution && (
+                  <span className="resolution" title="Resolution">
+                    <CheckIcon />
+                    {data.resolution}
+                  </span>
+                )}
                 <span className="readonly-note">Read-only view</span>
               </p>
               <details className="side-panel" open>

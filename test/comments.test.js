@@ -37,3 +37,11 @@ test('the comment starts with who wrote it, then the text as plain paragraphs', 
   // Markup stays text; nothing is interpreted.
   assert.deepEqual(doc.content[2], { type: 'paragraph', content: [{ type: 'text', text: '<b>Next</b> paragraph' }] });
 });
+
+test('a formatted comment keeps its blocks after the attribution', () => {
+  const content = [{ type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'a' }] }] }] }];
+  const doc = commentAdf({ content, authorName: 'Jane Doe', org: 'Acme' });
+  assert.equal(doc.content.length, 2);
+  assert.deepEqual(doc.content[0].content[0], { type: 'text', text: 'Comment from Jane Doe (Acme) via the portal:', marks: [{ type: 'em' }] });
+  assert.deepEqual(doc.content[1], content[0]);
+});

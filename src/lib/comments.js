@@ -9,7 +9,9 @@
 // - the caller is not an author looking at the organization through view-as (that would speak for it).
 // Whether the dedicated user may comment there (Add Comments) is then Jira's decision.
 
-export const MAX_COMMENT_CHARS = 5000;
+import { MAX_COMMENT_CHARS } from './adf.js';
+
+export { MAX_COMMENT_CHARS };
 
 export class CommentInputError extends Error {}
 
@@ -41,11 +43,14 @@ const paragraph = (text, marks) => ({
     .flatMap((line, i) => [...(i ? [{ type: 'hardBreak' }] : []), ...(line ? [{ type: 'text', text: line, ...(marks ? { marks } : {}) }] : [])]),
 });
 
-/** The comment body (Atlassian Document Format): the attribution in italics, then the text, plain. */
-export function commentAdf({ text, authorName, org }) {
+/**
+ * The comment body (Atlassian Document Format): the attribution in italics, then the comment. `content`: ADF
+ * blocks from the editor (adf.js editorToAdf); without it, `text` as plain paragraphs.
+ */
+export function commentAdf({ text, content, authorName, org }) {
   return {
     type: 'doc',
     version: 1,
-    content: [paragraph(attributionLine(authorName, org), [{ type: 'em' }]), ...text.split('\n\n').map((p) => paragraph(p))],
+    content: [paragraph(attributionLine(authorName, org), [{ type: 'em' }]), ...(content ?? text.split('\n\n').map((p) => paragraph(p)))],
   };
 }

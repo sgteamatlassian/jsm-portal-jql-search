@@ -53,18 +53,25 @@ test('text becomes blocks with the visible screenshots in place', () => {
   const html = img('11', 'one.png') + img('99', 'hidden.png') + img('12', 'log.txt');
   const budget = { images: 5, chars: 1000 };
   assert.deepEqual(adfToBlocks(adf, html, visible, budget), [
-    { type: 'text', text: 'before' },
+    { type: 'rich', nodes: [para('before')] },
     { type: 'image', id: '11', name: 'one.png' },
-    { type: 'text', text: 'after\n[hidden.png is not available]' },
+    { type: 'rich', nodes: [para('after'), para('[hidden.png is not available]')] },
     { type: 'file', id: '12', name: 'log.txt' },
   ]);
   assert.equal(budget.images, 4);
   // No image budget left: the screenshot becomes a link. No text budget left: text is cut.
   assert.deepEqual(adfToBlocks(doc(para('abcdef'), media('one.png')), img('11', 'one.png'), visible, { images: 0, chars: 3 }), [
-    { type: 'text', text: 'abc' },
+    { type: 'rich', nodes: [para('abc')] },
     { type: 'file', id: '11', name: 'one.png' },
   ]);
   assert.deepEqual(adfToBlocks(null, '', visible, { images: 1, chars: 10 }), []);
+  // A file inside a list: the list is opened up around it, the text keeps its formatting.
+  const bold = { type: 'paragraph', content: [{ type: 'text', text: 'b', marks: [{ type: 'strong' }] }] };
+  const list = { type: 'bulletList', content: [{ type: 'listItem', content: [bold, media('one.png')] }] };
+  assert.deepEqual(adfToBlocks(doc(list), img('11', 'one.png'), visible, { images: 1, chars: 100 }), [
+    { type: 'rich', nodes: [bold] },
+    { type: 'image', id: '11', name: 'one.png' },
+  ]);
 });
 
 test('files that are only in hidden comments are left out of the list', () => {
@@ -104,7 +111,7 @@ test('only public comments are shown, newest first, with their screenshots', () 
   ];
   const views = commentViews(comments, visible, { images: 5, chars: 1000 }, 50);
   assert.deepEqual(views.map((c) => [c.author, c.text]), [['Bob', 'new'], ['Ann', 'old']]);
-  assert.deepEqual(views[1].blocks, [{ type: 'text', text: 'old' }, { type: 'image', id: '11', name: 'one.png' }]);
+  assert.deepEqual(views[1].blocks, [{ type: 'rich', nodes: [para('old')] }, { type: 'image', id: '11', name: 'one.png' }]);
   assert.equal(commentViews(comments, visible, { images: 5, chars: 1000 }, 1).length, 1);
 });
 
